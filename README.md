@@ -1,5 +1,5 @@
 # VisTex-OVLM: Visual Textualization for Image Prompted Object Detection
-
+IF YOU NEED TO DOWNLOAD train_SPLIT_0.json, please visit https://gitee.com/wuyongjianCODE/VisTex
 [![Paper](https://img.shields.io/badge/Paper-ICCV%202025-blue)](https://arxiv.org/abs/2506.23785)
 
 ## Overview
