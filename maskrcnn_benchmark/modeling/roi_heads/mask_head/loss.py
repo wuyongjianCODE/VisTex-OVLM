@@ -45,7 +45,8 @@ def project_masks_on_boxes(segmentation_masks, proposals, discretization_size):
 
 
 class MaskRCNNLossComputation(object):
-    def __init__(self, proposal_matcher, discretization_size, vl_version=False):
+    def __init__(self, proposal_matcher, discretization_size, vl_version=False,
+                 dice_weight=0.0, dice_eps=1e-6):
         """
         Arguments:
             proposal_matcher (Matcher)
@@ -54,6 +55,17 @@ class MaskRCNNLossComputation(object):
         self.proposal_matcher = proposal_matcher
         self.discretization_size = discretization_size
         self.vl_version = vl_version
+        self.dice_weight = dice_weight
+        self.dice_eps = dice_eps
+
+    def compute_dice_loss(self, mask_logits, mask_targets):
+        probs = torch.sigmoid(mask_logits)
+        probs = probs.reshape(probs.shape[0], -1)
+        targets = mask_targets.reshape(mask_targets.shape[0], -1)
+        intersection = (probs * targets).sum(dim=1)
+        denom = probs.sum(dim=1) + targets.sum(dim=1)
+        dice = (2.0 * intersection + self.dice_eps) / (denom + self.dice_eps)
+        return 1.0 - dice.mean()
 
     def match_targets_to_proposals(self, proposal, target):
         match_quality_matrix = boxlist_iou(target, proposal)
@@ -173,17 +185,23 @@ class MaskRCNNLossComputation(object):
             # mask_loss = dice_loss(mask_logits_pos, mask_targets)
             # mse_loss = torch.nn.MSELoss(reduction='sum')
             # mask_loss = mse_loss(mask_logits_pos, mask_targets)
-            mask_loss = F.binary_cross_entropy_with_logits(
-                mask_logits_pos, mask_targets
-            )
+            bce_loss = F.binary_cross_entropy_with_logits(mask_logits_pos, mask_targets)
+            if self.dice_weight > 0:
+                dice_loss = self.compute_dice_loss(mask_logits_pos, mask_targets)
+                mask_loss = bce_loss + self.dice_weight * dice_loss
+            else:
+                mask_loss = bce_loss
         else:
             mask_pred=mask_logits[positive_inds, labels_pos]
             mask_targets=mask_targets[positive_inds,:,:]
             # mse_loss = torch.nn.MSELoss(reduction='sum')
             # mask_loss = mse_loss(mask_pred, mask_targets)
-            mask_loss = F.binary_cross_entropy_with_logits(
-                mask_pred, mask_targets
-            )
+            bce_loss = F.binary_cross_entropy_with_logits(mask_pred, mask_targets)
+            if self.dice_weight > 0:
+                dice_loss = self.compute_dice_loss(mask_pred, mask_targets)
+                mask_loss = bce_loss + self.dice_weight * dice_loss
+            else:
+                mask_loss = bce_loss
         DEBUG=False
         if DEBUG:
             from transformers import CLIPSegProcessor, CLIPSegForImageSegmentation
@@ -213,7 +231,9 @@ def make_roi_mask_loss_evaluator(cfg):
 
     loss_evaluator = MaskRCNNLossComputation(
         matcher, cfg.MODEL.ROI_MASK_HEAD.RESOLUTION,
-        vl_version=cfg.MODEL.ROI_MASK_HEAD.PREDICTOR.startswith("VL")
+        vl_version=cfg.MODEL.ROI_MASK_HEAD.PREDICTOR.startswith("VL"),
+        dice_weight=cfg.MODEL.ROI_MASK_HEAD.LOSS_DICE_WEIGHT,
+        dice_eps=cfg.MODEL.ROI_MASK_HEAD.LOSS_DICE_EPS,
     )
 
     return loss_evaluator

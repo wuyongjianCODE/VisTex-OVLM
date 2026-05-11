@@ -32,6 +32,7 @@ _C.IMPROMPT.train_one_image_repeatly=False
 _C.IMPROMPT.embed_768_to_lang=2 #{0,1,2}
 _C.IMPROMPT.train_gt_1_per_class=1 #{-1,0,1}
 _C.IMPROMPT.embed_768_to_lang_adaptively=True
+_C.IMPROMPT.gvl2=0
 _C.IMPROMPT.gvl=0 #{-1,0,1,2}#MAIN SWITCH! 0 return to original GLIP; -1 the best experiment as in paper; 1/2 only for debug
 _C.IMPROMPT.shot_num=2 #{1~30}
 _C.IMPROMPT.shot_fusion='concat'#'average' #'concat','max','add' #how to combine shot-wise embeddings
@@ -41,6 +42,15 @@ _C.IMPROMPT.stage_num=[1,2,3,4,5,6,7,8] #subset of [1,2,3,4,5,6,7,8] #defines cr
 _C.IMPROMPT.stage_fusion='max'#'average' #'concat','max','add','residual' #how to combine different output 768-dim embeddings
 _C.IMPROMPT.input_way='input_image_itself'#'first_gt_box'#'input_image_itself''real_gt'
 _C.IMPROMPT.override_text_prompt=False#caution: Ablation Study Usage
+_C.IMPROMPT.use_trainset_support_cache=False  # AI-added support-cache logic is opt-in; keep legacy behavior by default
+_C.IMPROMPT.support_prompt_seed=-1
+_C.IMPROMPT.support_branch_bbox_weight=1.0
+_C.IMPROMPT.support_branch_mask_weight=0.05
+_C.IMPROMPT.support_branch_contour_weight=0.05
+_C.IMPROMPT.support_branch_centroid_weight=0.05
+_C.IMPROMPT.support_apply_during_training=False
+_C.IMPROMPT.support_use_all_instances=False
+_C.IMPROMPT.support_active_classes_only=False
 _C.VIS_PRED_ONLY=0#only visualize prediction results when debuging, no need GT
 _C.use_bitfit_cross=0
 ############the following 2 parameter control VISUALIZE format: bbox, mask,or contour
@@ -57,13 +67,20 @@ _C.use_bitfit=0
 _C.use_lora_visual=0
 _C.use_lora_text=0
 _C.use_lora_cross=0
+_C.use_skipt=0
+_C.use_dpt=0
+_C.use_apollo=0
+_C.use_capt=0
+_C.use_dept=0
 _C.SWINBLO = 0
 _C.lang_adap_mlp = 0
 _C.VISUALIZE = False
+_C.NEED_PREDJSON = True
 _C.vl_cross_att = 0
 _C.fuse_module_cross_att = 0
 _C.USE_CAM=False#conflict with SOLVER.TEST_WITH_INFERENCE !!! wuyongjian: either inference( obtain APscores and plot) or obly_plot_cam. YOU CAN'T ORDER BOTH!
 _C.NEED_LABELBOX=True
+_C.NEED_2REALNAME=False
 _C.THRE=0.5
 _C.input_nucleus_prompt=0
 _C.MAX_IMAGE_NUM_WHEN_USE_CAM=400
@@ -78,6 +95,7 @@ _C.generalized_vl=0
 _C.apoadapter=0
 _C.GT_MASK_ON=False
 _C.eval_segm=1
+_C.NO_JSON_FOR_DISK_SPACE=False
 _C.MODEL = CN()
 _C.MODEL.RPN_ONLY = False
 _C.MODEL.RPN_NEED_RETURN_PROPOSALS=False
@@ -94,7 +112,7 @@ _C.MODEL.ONNX = False  # add onnx flag
 #______________________________________________________________________________copy from vpt
 _C.MODEL.TRANSFER_TYPE = "linear"  # one of linear, end2end, prompt, adapter, side, partial-1, tinytl-bias
 _C.MODEL.WEIGHT_PATH = ""  # if resume from some checkpoint file
-_C.MODEL.SAVE_CKPT = False
+_C.MODEL.SAVE_CKPT = True
 
 _C.MODEL.MODEL_ROOT = ""  # root folder for pretrained model weights
 
@@ -601,7 +619,7 @@ _C.MODEL.DYHEAD.FUSE_CONFIG.MLM_OBJ_FOR_ONLY_POSITIVE  = False
 
 # Shallow Contrastive Loss (FPN)
 _C.MODEL.DYHEAD.FUSE_CONFIG.USE_SHALLOW_CONTRASTIVE_LOSS = False
-_C.MODEL.DYHEAD.FUSE_CONFIG.SHALLOW_MAX_POSITIVE_ANCHORS = 100
+_C.MODEL.DYHEAD.FUSE_CONFIG.SHALLOW_MAX_POSITIVE_ANCHORS = 1000
 _C.MODEL.DYHEAD.FUSE_CONFIG.USE_SHALLOW_ZERO_PADS = False
 _C.MODEL.DYHEAD.FUSE_CONFIG.SHALLOW_CONTRASTIVE_HIDDEN_DIM = 64
 _C.MODEL.DYHEAD.FUSE_CONFIG.SHALLOW_CONTRASTIVE_LOSS_WEIGHT = 1.0
@@ -742,6 +760,8 @@ _C.MODEL.ROI_MASK_HEAD.USE_GN = False
 # HG
 _C.MODEL.ROI_MASK_HEAD.HG_SCALE = 1
 _C.MODEL.ROI_MASK_HEAD.NUM_CLASSES = 2
+_C.MODEL.ROI_MASK_HEAD.LOSS_DICE_WEIGHT = 0.0
+_C.MODEL.ROI_MASK_HEAD.LOSS_DICE_EPS = 1e-6
 _C.MODEL.ROI_KEYPOINT_HEAD = CN()
 _C.MODEL.ROI_KEYPOINT_HEAD.FEATURE_EXTRACTOR = "KeypointRCNNFeatureExtractor"
 _C.MODEL.ROI_KEYPOINT_HEAD.PREDICTOR = "KeypointRCNNPredictor"
@@ -944,6 +964,7 @@ _C.TEST.EVAL_TASK = ""
 _C.TEST.SUBSET = -1
 _C.TEST.CHUNKED_EVALUATION = -1
 _C.TEST.MDETR_STYLE_AGGREGATE_CLASS_NUM = -1
+_C.TEST.SAVE_PREDICTIONS_PTH = True
 # ---------------------------------------------------------------------------- #
 # Misc options
 # ---------------------------------------------------------------------------- #

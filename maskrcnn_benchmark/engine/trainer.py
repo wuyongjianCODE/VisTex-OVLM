@@ -44,8 +44,6 @@ def reduce_loss_dict(loss_dict):
 def model_structure(model):
     from thop import profile
     flops,params= profile(model,inputs=(torch.randn(1,3,800,800).cuda(),None,['person. bicycle. car. motorcycle. airplane. bus. train. truck. boat. traffic light. fire hydrant. stop sign. parking meter. bench. bird. cat. dog. horse. sheep. cow. elephant. bear. zebra. giraffe. backpack. umbrella. handbag. tie. suitcase. frisbee. skis. snowboard. sports ball. kite. baseball bat. baseball glove. skateboard. surfboard. tennis racket. bottle. wine glass. cup. fork. knife. spoon. bowl. banana. apple. sandwich. orange. broccoli. carrot. hot dog. pizza. donut. cake. chair. couch. potted plant. bed. dining table. toilet. tv. laptop. mouse. remote. keyboard. cell phone. microwave. oven. toaster. sink. refrigerator. book. clock. vase. scissors. teddy bear. hair drier. toothbrush'],))
-    print('FLOPs = ' + str(flops / 1000 ** 3) + 'G')
-    print('Params = ' + str(params / 1000 ** 2) + 'M')
     blank = ' '
     print('-' * 90)
     print('|' + ' ' * 11 + 'weight name' + ' ' * 10 + '|' \
@@ -74,6 +72,8 @@ def model_structure(model):
     print('The total number of parameters: ' + str(num_para))
     print('The parameters of Model {}: {:4f}M'.format(model._get_name(), num_para * type_size / 1000 / 1000))
     print('-' * 90)
+    print('FLOPs = ' + str(flops / 1000 ** 3) + 'G')
+    print('Params = ' + str(params / 1000 ** 2) + 'M')
 
 def do_train(
         cfg,
@@ -109,6 +109,40 @@ def do_train(
 
     global_rank = get_rank()
 
+    # Special direct-test mode:
+    # when checkpoint_period == 0, skip any target-domain optimization step,
+    # run a single evaluation with the loaded source checkpoint, and return.
+    if checkpoint_period == 0:
+        if is_main_process():
+            print("Direct-test mode (checkpoint_period=0): skip training and evaluate once.")
+        eval_result = 0.0
+        model.eval()
+        if val_data_loader and cfg.SOLVER.TEST_WITH_INFERENCE:
+            with torch.no_grad():
+                try:
+                    _model = model.module
+                except:
+                    _model = model
+                _result = inference(
+                    model=_model,
+                    data_loader=val_data_loader,
+                    dataset_name="val",
+                    device=device,
+                    expected_results=cfg.TEST.EXPECTED_RESULTS,
+                    expected_results_sigma_tol=cfg.TEST.EXPECTED_RESULTS_SIGMA_TOL,
+                    output_folder=None,
+                    cfg=cfg,
+                    verbose=False
+                )
+                if is_main_process():
+                    try:
+                        eval_result = _result[0].results['bbox']['AP']
+                    except Exception:
+                        eval_result = 0.0
+        if cfg.MODEL.SAVE_CKPT:
+            checkpointer.save("model_final", **arguments)
+        return
+
     if cfg.SOLVER.CHECKPOINT_PER_EPOCH != -1 and cfg.SOLVER.MAX_EPOCH >= 1:
         checkpoint_period = len(data_loader) * cfg.SOLVER.CHECKPOINT_PER_EPOCH // cfg.SOLVER.MAX_EPOCH
     
@@ -130,14 +164,27 @@ def do_train(
     if cfg.IMPROMPT.train_one_image_repeatly:
         saved_train_data=None
         start_iter=10
+    if cfg.use_capt:
+        self.sched = build_lr_scheduler(self.optim, cfg.OPTIM)
+        self.register_model("CAPromptLearner", self.model, self.optim, self.sched)
+
+        self.scaler = GradScaler() if cfg.TRAINER.MAPLE.PREC == "amp" else None
+
+        device_count = torch.cuda.device_count()
+        if device_count > 1:
+            print(f"Multiple GPUs detected (n_gpus={device_count}), use all of them!")
+            model = CAPromptLearner(self.model)
     for iteration, (images, targets, idxs, positive_map, positive_map_eval, greenlight_map) in enumerate(data_loader, start_iter):
         if cfg.IMPROMPT.train_one_image_repeatly:
             if saved_train_data != None:
                 (images, targets, idxs, positive_map, positive_map_eval, greenlight_map)=saved_train_data
             else:
                 saved_train_data=(images, targets, idxs, positive_map, positive_map_eval, greenlight_map)
-        # if idxs[0]==515:
-        #     print('1')
+        # if idxs[0] not in [27]:
+        #     labels=targets[0].extra_fields['labels']
+        #     # if 1 in labels and 2 in labels and 3 not in labels and 4 not in labels and 5 not in labels :
+        #     #     print(idxs[0])
+        #     continue
         nnegative = sum(len(target) < 1 for target in targets)
         nsample = len(targets)
         # print('training img id: {}'.format(idxs))#img = Image.open(dataloader.dataset.coco.loadImgs(self.ids[idx])[0]['file_name']).convert('RGB')
@@ -183,11 +230,11 @@ def do_train(
                 if len(captions) > 0:
                     if cfg.print_flops:
                         from thop import profile
-                        flops, params = profile(model, inputs=(images, targets, captions, positive_map,greenlight_map,all_positive_map_label_to_token))
+                        flops, params = profile(model, inputs=(images, targets))#, captions, positive_map,greenlight_map,all_positive_map_label_to_token))
                         print('FLOPs = ' + str(flops / 1000 ** 3) + 'G')
                         print('Params = ' + str(params / 1000 ** 2) + 'M')
                         start_time = time.time()
-                    if cfg.MODEL.RPN_ONLY:
+                    if cfg.MODEL.RPN_ONLY and cfg.MODEL.META_ARCHITECTURE!="GeneralizedRCNN":
                         loss_dict = model(images, targets, captions, positive_map, greenlight_map = greenlight_map,reference_map=all_positive_map_label_to_token,idx=idxs[0])
                     else:
                         loss_dict = model(images, targets)
@@ -230,7 +277,7 @@ def do_train(
             scaler.update()
             scheduler.step()
         else:
-            if len(captions) > 0:
+            if len(captions) > 0 :
                 loss_dict = model(images, targets, captions, positive_map)
             else:
                 loss_dict = model(images, targets)
@@ -316,13 +363,12 @@ def do_train(
                         memory=torch.cuda.max_memory_allocated() / 1024.0 / 1024.0,
                     )
                 )
-        enter_val_phase=False
-        try:
+        enter_val_phase = False
+        if checkpoint_period == 0:
+            enter_val_phase = bool(val_data_loader)
+        else:
             if val_data_loader and (iteration % checkpoint_period == 0 or iteration == max_iter):
-                enter_val_phase=True
-        except:
-            if checkpoint_period==0:
-                enter_val_phase=True
+                enter_val_phase = True
         if enter_val_phase:
             if is_main_process():
                 print("Evaluating")
@@ -691,8 +737,10 @@ def do_train(
                         print("\n\n\n\nAuto Termination at {}, current best {}\n\n\n".format(iteration, previous_best))
                     break
 
-        if iteration % checkpoint_period == 0 and cfg.MODEL.SAVE_CKPT:
+        if checkpoint_period > 0 and iteration % checkpoint_period == 0 and cfg.MODEL.SAVE_CKPT:
             checkpointer.save("model_{:07d}".format(iteration), **arguments)
+        if checkpoint_period == 0 and enter_val_phase:
+            break
         if iteration == max_iter:
             checkpointer.save("model_final", **arguments)
             break

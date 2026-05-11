@@ -704,7 +704,7 @@ class ATSSPostProcessor(torch.nn.Module):
             boxlist.add_field("labels", per_class)
             boxlist.add_field("scores", torch.sqrt(per_box_cls))
             if cfg is not None:
-                if cfg.IMPROMPT.gvl>0 or cfg.plot_tsne:
+                if cfg.IMPROMPT.gvl>0 or cfg.plot_tsne or cfg.IMPROMPT.gvl2>0:
                     per_stage_of_WU=torch.ones([1000,])
                     per_stage_of_WU*=stage_idx
                     boxlist.add_field("loc", per_box_loc)

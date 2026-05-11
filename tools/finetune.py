@@ -272,7 +272,7 @@ def main():
     parser = argparse.ArgumentParser(description="PyTorch Object Detection Training")
     parser.add_argument(
         "--config-file",
-        default="./configs/pretrain/glip_Swin_L.yaml",
+        default="",
         metavar="FILE",
         help="path to config file",
         type=str,

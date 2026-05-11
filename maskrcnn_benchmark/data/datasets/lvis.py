@@ -226,9 +226,20 @@ class LvisDetectionBase(torchvision.datasets.VisionDataset):
         ann_ids = lvis.get_ann_ids(img_ids=img_id)
         target = lvis.load_anns(ann_ids)
 
-        path = "/".join(self.lvis.load_imgs(img_id)[0]["coco_url"].split("/")[-2:])
+        # 获取图片信息
+        img_info = lvis.load_imgs(img_id)[0]
 
-        img = Image.open(os.path.join(self.root, path)).convert("RGB")
+        try:
+            # 尝试使用 coco_url 构建路径（原来的逻辑）
+            path = "/".join(img_info["coco_url"].split("/")[-2:])
+        except KeyError:
+            # 没有 coco_url 时，使用 COCO 标准的 file_name 字段
+            path = img_info["file_name"]
+
+        # 拼接完整路径并读取图片
+        img_path = os.path.join(self.root, path)
+        img = Image.open(img_path).convert("RGB")
+
         if self.transforms is not None:
             img, target = self.transforms(img, target)
 

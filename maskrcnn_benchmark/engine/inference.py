@@ -16,7 +16,7 @@ from ..utils.comm import synchronize
 import pdb
 from maskrcnn_benchmark.data.datasets.evaluation.flickr.flickr_eval import FlickrEvaluator
 from maskrcnn_benchmark.structures.bounding_box import BoxList
-# from maskrcnn_benchmark.engine.predictor_glip import GLIPDemo
+from maskrcnn_benchmark.engine.predictor_glip import GLIPDemo
 import matplotlib.pyplot as plt
 import PIL.Image as Image
 import numpy as np
@@ -93,7 +93,7 @@ def inference_default(
     if not is_main_process():
         return None
 
-    if output_folder:
+    if output_folder and (cfg is None or cfg.TEST.SAVE_PREDICTIONS_PTH):
         torch.save(predictions, os.path.join(output_folder, "predictions.pth"))
 
     extra_args = dict(
@@ -469,6 +469,7 @@ def inference(
         if i == cfg.TEST.SUBSET:
             break
         images, targets, image_ids, *_ = batch
+        # image_id = dataset.ids[i]
         if cfg.IMPROMPT.gvl==1:
             imprompt=None
         elif cfg.IMPROMPT.gvl == -1:
@@ -559,7 +560,7 @@ def inference(
                         else:
                             Tar_mask=None
                         if cfg.MODEL.RPN_ONLY:
-                            output = model(images, targets=Tar_mask,captions=captions, positive_map=positive_map_label_to_token)
+                            output = model(images, targets=targets,captions=captions, positive_map=positive_map_label_to_token,idx=i)
                         else:
                             output = model(images)
                     output = [o.to(cpu_device) for o in output]
@@ -712,19 +713,19 @@ def inference(
                 thresh=0.3
             )
             ### added 2023.1.11
-            import csv
-            boxes = top_predictions.bbox
-            for box in boxes:
-                #box = box.numpy().tolist()
-                #box = str(box)
-                box =  ','.join(map(str, box.ravel().tolist()))
-                box = np.fromstring(box, sep=',')
-                with open('./visualize_bbox/img_{:03d}.csv'.format(i), 'a') as f:
-                    writer =csv.writer(f)
-                    writer.writerow(box)
-                   
-            ###
-            imshow(result, "./visualize/img_{}.jpg".format(i))
+            # import csv
+            # boxes = top_predictions.bbox
+            # for box in boxes:
+            #     #box = box.numpy().tolist()
+            #     #box = str(box)
+            #     box =  ','.join(map(str, box.ravel().tolist()))
+            #     box = np.fromstring(box, sep=',')
+            #     with open('./visualize_bbox/img_{:03d}.csv'.format(i), 'a') as f:
+            #         writer =csv.writer(f)
+            #         writer.writerow(box)
+            #
+            # ###
+            # imshow(result, "./visualize/img_{}.jpg".format(i))
         
         if evaluator is not None:
             evaluator.update(mdetr_style_output)
@@ -774,7 +775,7 @@ def inference(
     if not is_main_process():
         return None
 
-    if output_folder:
+    if output_folder and (cfg is None or cfg.TEST.SAVE_PREDICTIONS_PTH):
         torch.save(predictions, os.path.join(output_folder, "predictions.pth"))
 
     extra_args = dict(

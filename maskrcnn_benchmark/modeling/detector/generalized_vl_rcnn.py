@@ -4,10 +4,13 @@ Implements the Generalized VL R-CNN framework
 """
 import os.path
 import cv2
+import json
 import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
+import re
+from pycocotools import mask as maskUtils
 
 from maskrcnn_benchmark.structures.image_list import to_image_list
 from maskrcnn_benchmark.structures.bounding_box import BoxList
@@ -27,7 +30,9 @@ from copy import deepcopy
 import numpy
 import matplotlib.pyplot as plt
 import numpy as np
-def get_distinct_colors(n,seed=42):
+
+
+def get_distinct_colors(n, seed=42):
     np.random.seed(seed)
     cmap = plt.get_cmap('hsv')
     # 生成 n 个等间距的颜色
@@ -36,22 +41,28 @@ def get_distinct_colors(n,seed=42):
     # 将颜色转换为 RGB 格式
     rgb_colors = [(color[0], color[1], color[2]) for color in colors]
     return rgb_colors
+
+
 def cos_similarity(tensorx):
-    sim_=torch.matmul(tensorx,tensorx.transpose(-1,-2)).cpu().detach().numpy()
-    sim_range01=sim_.copy()
+    sim_ = torch.matmul(tensorx, tensorx.transpose(-1, -2)).cpu().detach().numpy()
+    sim_range01 = sim_.copy()
     for i in range(sim_.shape[-2]):
         for j in range(sim_.shape[-1]):
-            sim_range01[i,j]/=numpy.sqrt(sim_[i,i])
+            sim_range01[i, j] /= numpy.sqrt(sim_[i, i])
             sim_range01[i, j] /= numpy.sqrt(sim_[j, j])
     return sim_range01
-def cos_similarity2(tensorx,tensorb):
-    sim_=torch.matmul(tensorx,tensorb.transpose(-1,-2)).cpu().detach().numpy()
-    sim_range01=sim_.copy()
+
+
+def cos_similarity2(tensorx, tensorb):
+    sim_ = torch.matmul(tensorx, tensorb.transpose(-1, -2)).cpu().detach().numpy()
+    sim_range01 = sim_.copy()
     # for i in range(sim_.shape[-2]):
     #     for j in range(sim_.shape[-1]):
     #         sim_range01[i,j]/=numpy.sqrt(sim_[i,i])
     #         sim_range01[i, j] /= numpy.sqrt(sim_[j, j])
     return sim_range01
+
+
 def random_word(input_ids, mask_token_id, vocabs, padding_token_id, greenlight_map):
     """
     greenlight_map, batch_size x 256 (seq_len):
@@ -88,8 +99,9 @@ def random_word(input_ids, mask_token_id, vocabs, padding_token_id, greenlight_m
                 output_label[j, i] = -100  # If this location should not be masked
     return input_ids, output_label
 
+
 def embed_some_768_to_lang_embedding_right_positions_DECREPTED(new_768s_to_plug_in, reference_map, positive_map,
-                                                     position_of_lang_embedding):  # reference_map can provide the right position
+                                                               position_of_lang_embedding):  # reference_map can provide the right position
     plist = position_of_lang_embedding.tolist()
     labels = reference_map[0].extra_fields['labels']
     if self.training:  # in train phase, positive_map is 0-1value few-hot mask liked 256-vector
@@ -105,6 +117,8 @@ def embed_some_768_to_lang_embedding_right_positions_DECREPTED(new_768s_to_plug_
     plist[0] = plist[0][:256]
     position_of_lang_embedding = torch.tensor(plist).cuda()
     return positive_map, position_of_lang_embedding
+
+
 def regenerate_positive_map(tokenizer_input, positive_map):
     positive_map.clear()
     input_ids = tokenizer_input['input_ids'][tokenizer_input['input_ids'] != 0]
@@ -124,59 +138,66 @@ def regenerate_positive_map(tokenizer_input, positive_map):
             positions_list_of_current_phrase.append(id)
     return positive_map
 
+
 class conv_map_module(nn.Module):
     """ map support image feature (5-stage) to text space."""
 
     def __init__(self, in_channels, out_channels, out_features=None, act_layer=nn.ReLU, drop=0.):
         super().__init__()
-        self.conv1 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
-        self.conv2 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
-        self.conv3 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
-        self.conv4 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
+        self.conv1 = nn.Conv2d(in_channels=256, out_channels=256, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+        self.conv2 = nn.Conv2d(in_channels=256, out_channels=256, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+        self.conv3 = nn.Conv2d(in_channels=256, out_channels=256, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
+        self.conv4 = nn.Conv2d(in_channels=256, out_channels=256, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1))
         # self.conv5 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
         self.drop = nn.Dropout(drop)
-        self.fc=nn.Linear(5*in_channels*7*7,768)
+        self.fc = nn.Linear(5 * in_channels * 7 * 7, 768)
         self.act = act_layer(inplace=True)
+
     def forward(self, x):
         x1 = self.conv4(self.conv3(self.conv2(self.conv1(x[0]))))
         x2 = self.conv4(self.conv3(self.conv2(x[1])))
         x3 = self.conv4(self.conv3(x[2]))
         x4 = self.conv4(x[3])
         x5 = x[4]
-        x=cat((x1,x2,x3,x4,x5),dim=0)
-        x=self.fc(x.flatten())
+        x = cat((x1, x2, x3, x4, x5), dim=0)
+        x = self.fc(x.flatten())
         # x = self.act(x)
         # x = self.drop(x)
         return x
+
+
 class conv_map_module0(nn.Module):
     """ map support image feature (5-stage) to text space. Ablation study version """
 
     def __init__(self, in_channels, out_channels, out_features=None, act_layer=nn.ReLU, drop=0., share=0, scale_num=5):
         super().__init__()
-        self.share=share
-        self.scale_num=scale_num
+        self.share = share
+        self.scale_num = scale_num
         for i in range(self.scale_num):
-            for stage in range(4-i):
-                exec('self.conv{}{} = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))'.format(i,stage))
+            for stage in range(4 - i):
+                exec(
+                    'self.conv{}{} = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))'.format(
+                        i, stage))
         # self.conv5 = nn.Conv2d(in_channels=256,out_channels=256,kernel_size=(3,3),stride=(2,2),padding=(1,1))
         self.drop = nn.Dropout(drop)
-        self.fc=nn.Linear(scale_num*in_channels*7*7,768)
+        self.fc = nn.Linear(scale_num * in_channels * 7 * 7, 768)
         self.act = act_layer(inplace=True)
+
     def forward(self, x):
         for i in range(self.scale_num):
-            exec('x{} = x[{}]'.format(i,i))
-            for stage in range(4-i):
-                exec('x{} = self.conv{}{}(x{})'.format(i,i,stage,i))
+            exec('x{} = x[{}]'.format(i, i))
+            for stage in range(4 - i):
+                exec('x{} = self.conv{}{}(x{})'.format(i, i, stage, i))
         # x0 = self.conv4(self.conv3(self.conv2(self.conv1(x[0]))))
         # x1 = self.conv4(self.conv3(self.conv2(x[1])))
         # x2 = self.conv4(self.conv3(x[2]))
         # x3 = self.conv4(x[3])
         # x4 = x[4]
-        cat_tuple=''
+        cat_tuple = ''
         for i in range(self.scale_num):
-            cat_tuple=cat_tuple+',x{}'.format(i)
-        x=eval('cat(({},),dim=0)'.format(cat_tuple[1:]))
-        x=self.fc(x.flatten())
+            cat_tuple = cat_tuple + ',x{}'.format(i)
+        x = eval('cat(({},),dim=0)'.format(cat_tuple[1:]))
+        x = self.fc(x.flatten())
         # x = self.act(x)
         # x = self.drop(x)
         return x
@@ -221,13 +242,16 @@ class GeneralizedVLRCNN(nn.Module):
         self.rpn = build_rpn(cfg)
         self.roi_heads = build_roi_heads(cfg)
         self.DEBUG = cfg.MODEL.DEBUG
-        if abs(cfg.IMPROMPT.gvl)==1:
-            self.reference_image_tensor=None
-            self.reference_gt=None
-            self.reference_length=0
-            self.reference_length_make_sure_same_dataset=0
+        if abs(cfg.IMPROMPT.gvl) == 1:
+            self.reference_image_tensor = None
+            self.reference_gt = None
+            self.reference_length = 0
+            self.reference_length_make_sure_same_dataset = 0
             self.reference_image_tensor_make_sure_same_dataset = []
-            self.history_reference_image_tensor=[0 for x in range(0,80)]
+            self.history_reference_image_tensor = [0 for x in range(0, 80)]
+            self.train_support_prompt_cache = None
+            self.train_support_prompt_cache_meta = None
+            self.train_support_prompt_cache_stats = None
         self.freeze_backbone = cfg.MODEL.BACKBONE.FREEZE
         self.freeze_fpn = cfg.MODEL.FPN.FREEZE
         self.freeze_rpn = cfg.MODEL.RPN.FREEZE
@@ -253,17 +277,18 @@ class GeneralizedVLRCNN(nn.Module):
                 x = self.act(x)  # caution: remember uncomment to rollback
                 x = self.drop(x)
                 return x
+
         if self.cfg.generalized_vl:
             self.adapter = []
             for i in range(5):
                 self.adapter.append(nn.Conv2d(256, 256, kernel_size=1, stride=1))
 
-            mlp_v2=True# caution: remember change to false to rollback!!!!!!!!!!!!!!!!!!!!
+            mlp_v2 = True  # caution: remember change to false to rollback!!!!!!!!!!!!!!!!!!!!
             cin = 256 * 7 * 7
-            cout=int(0.5*cin)
+            cout = int(0.5 * cin)
             if mlp_v2:
-                self.my_fc= nn.Sequential(
-                    Mlp(cin,cout,cin),
+                self.my_fc = nn.Sequential(
+                    Mlp(cin, cout, cin),
                 )
             else:
                 self.my_fc = nn.Sequential(
@@ -274,21 +299,21 @@ class GeneralizedVLRCNN(nn.Module):
                 )
         ##############self.my_fc=nn.Linear(4096,4096,bias=False)
         self.force_boxes = cfg.MODEL.RPN.FORCE_BOXES
-        if cfg.IMPROMPT.gvl==-1:
+        if cfg.IMPROMPT.gvl == -1:
             if self.cfg.IMPROMPT.map_module == 'mlp':
-                self.adaptivepool_of_stages=[]
+                self.adaptivepool_of_stages = []
                 self.adaptivepool_of_stages.append(nn.AdaptiveAvgPool2d((7, 7)))
                 self.adaptivepool_of_stages.append(nn.AdaptiveAvgPool2d((7, 7)))
                 self.adaptivepool_of_stages.append(nn.AdaptiveAvgPool2d((7, 7)))
                 self.adaptivepool_of_stages.append(nn.AdaptiveAvgPool2d((7, 7)))
                 self.adaptivepool_of_stages.append(nn.Identity())
-            if cfg.IMPROMPT.map_module=='mlp':
-                self.fcto768=Mlp(in_features=49*256,hidden_features=768,out_features=768)
-            elif cfg.IMPROMPT.map_module=='conv':
-                if cfg.IMPROMPT.conv_scales_weight_sharing_==1:
-                    self.fcto768=conv_map_module(256,256)
+            if cfg.IMPROMPT.map_module == 'mlp':
+                self.fcto768 = Mlp(in_features=49 * 256, hidden_features=768, out_features=768)
+            elif cfg.IMPROMPT.map_module == 'conv':
+                if cfg.IMPROMPT.conv_scales_weight_sharing_ == 1:
+                    self.fcto768 = conv_map_module(256, 256)
                 else:
-                    self.fcto768 = conv_map_module0(256, 256,scale_num=cfg.IMPROMPT.conv_scales_used)
+                    self.fcto768 = conv_map_module0(256, 256, scale_num=cfg.IMPROMPT.conv_scales_used)
         from einops import rearrange
         class CrossAttention(nn.Module):
             def __init__(self, in_channels, emb_dim, att_dropout=0.0, aropout=0.0):
@@ -315,9 +340,9 @@ class GeneralizedVLRCNN(nn.Module):
                 b, c, h, w = x.shape
                 with torch.autograd.set_detect_anomaly(True):
                     x2 = self.proj_in(x)  # [batch_size, c, h, w] = [3, 512, 512, 512]
-                    #x = rearrange(x, 'b c h w -> b (h w) c')  # [batch_size, h*w, c] = [3, 262144, 512]
-                    x3= x2.permute(0, 2,3,1)
-                    x4=x3.view(b,h*w,self.emb_dim)
+                    # x = rearrange(x, 'b c h w -> b (h w) c')  # [batch_size, h*w, c] = [3, 262144, 512]
+                    x3 = x2.permute(0, 2, 3, 1)
+                    x4 = x3.view(b, h * w, self.emb_dim)
 
                     Q = self.Wq(x4)  # [batch_size, h*w, emb_dim] = [3, 262144, 512]
                     K = self.Wk(context)  # [batch_szie, seq_len, emb_dim] = [3, 5, 512]
@@ -333,24 +358,25 @@ class GeneralizedVLRCNN(nn.Module):
 
                     att_weights = F.softmax(att_weights, dim=-1)
                     out = torch.einsum('bij, bjd -> bid', att_weights, V)  # [batch_size, h*w, emb_dim]
-                    out = out.permute(0,2,1)
-                    out=out.view(b,self.emb_dim,h,w)
+                    out = out.permute(0, 2, 1)
+                    out = out.view(b, self.emb_dim, h, w)
                     # out = rearrange(out, 'b (h w) c -> b c h w', h=h, w=w)  # [batch_size, c, h, w]
                     out = self.proj_out(out)  # [batch_size, c, h, w]
 
                 # print(out.shape)
 
                 return x, att_weights
-        self.vl_cross_att=cfg.vl_cross_att
+
+        self.vl_cross_att = cfg.vl_cross_att
         if cfg.vl_cross_att or cfg.apoadapter:
             print('vl_cross_att equipped!!!!!!!!!!!')
-            self.cross_attention1= CrossAttention(256,768)
+            self.cross_attention1 = CrossAttention(256, 768)
             self.cross_attention2 = CrossAttention(256, 768)
             self.cross_attention3 = CrossAttention(256, 768)
             self.cross_attention4 = CrossAttention(256, 768)
             self.cross_attention5 = CrossAttention(256, 768)
         if cfg.apoadapter:
-            self.cross_attention_l2v=CrossAttention(768,256)
+            self.cross_attention_l2v = CrossAttention(768, 256)
         if cfg.MODEL.LINEAR_PROB:
             assert cfg.MODEL.BACKBONE.FREEZE, "For linear probing, backbone should be frozen!"
             if hasattr(self.backbone, 'fpn'):
@@ -418,51 +444,62 @@ class GeneralizedVLRCNN(nn.Module):
             self.language_backbone.eval()
             for p in self.language_backbone.parameters():
                 p.requires_grad = False
-    def embed_default_word_to_captions_at_GT_position(self,captions,targets,positive_map,reference_map):
-        default_word=' photo '
+
+    def embed_default_word_to_captions_at_GT_position(self, captions, targets, positive_map, reference_map):
+        default_word = ' photo '
         if self.training:  # in train phase, positive_map is 0-1value few-hot mask liked 256-vector
             label = targets[0].extra_fields['labels'][0]
-            pos_indexes=reference_map[label]
-            if positive_map[pos_indexes]!=1:
+            pos_indexes = reference_map[label]
+            if positive_map[pos_indexes] != 1:
                 print('bug!!!!!!!!!!!!!!!!!')
             else:
-                positive_map=torch.cat((positive_map[:pos_indexes[-1]+1],torch.ones((1,1)),positive_map[pos_indexes[-1]+1:]),dim=1)
-            #TODO: change all_posi;;;;
-            p_joint_place=torch.tensor(positive_map.argmax(dim=1))
+                positive_map = torch.cat(
+                    (positive_map[:pos_indexes[-1] + 1], torch.ones((1, 1)), positive_map[pos_indexes[-1] + 1:]), dim=1)
+            # TODO: change all_posi;;;;
+            p_joint_place = torch.tensor(positive_map.argmax(dim=1))
         return
-    def embed_some_768_to_lang_embedding_right_positions(self,new_768s_to_plug_in, reference_map, positive_map,
-                                                         position_of_lang_embedding,shot_num=1,shot_fusion=0,stage_num=0,stage_fusion=0):  # reference_map can provide the right position
+
+    def embed_some_768_to_lang_embedding_right_positions(self, new_768s_to_plug_in, reference_map, positive_map,
+                                                         position_of_lang_embedding, shot_num=1, shot_fusion=0,
+                                                         stage_num=0,
+                                                         stage_fusion=0):  # reference_map can provide the right position
         labels = reference_map[0].extra_fields['labels']
-        if stage_fusion!=shot_fusion:
-            shot_fusion=stage_fusion
-        if shot_fusion=='average' and shot_num!=1:
+        if stage_fusion != shot_fusion:
+            shot_fusion = stage_fusion
+        if shot_fusion == 'average' and shot_num != 1:
             # new_768s_to_plug_in=new_768s_to_plug_in.mean(dim=0)
-            COUNT=new_768s_to_plug_in[0]
-            for i in range(1,len(new_768s_to_plug_in)):
-                COUNT=torch.add(COUNT,new_768s_to_plug_in[i])
-            COUNT/=len(new_768s_to_plug_in)
-            new_768s_to_plug_in=COUNT
-        if shot_fusion=='add' and shot_num!=1:
+            COUNT = new_768s_to_plug_in[0]
+            for i in range(1, len(new_768s_to_plug_in)):
+                COUNT = torch.add(COUNT, new_768s_to_plug_in[i])
+            COUNT /= len(new_768s_to_plug_in)
+            new_768s_to_plug_in = COUNT
+        if shot_fusion == 'add' and shot_num != 1:
             # new_768s_to_plug_in=new_768s_to_plug_in.mean(dim=0)
-            COUNT=new_768s_to_plug_in[0]
-            for i in range(1,len(new_768s_to_plug_in)):
-                COUNT=torch.add(COUNT,new_768s_to_plug_in[i])
-            new_768s_to_plug_in=COUNT
-        if shot_fusion=='max' and shot_num!=1:
-            if isinstance(new_768s_to_plug_in,list):
+            COUNT = new_768s_to_plug_in[0]
+            for i in range(1, len(new_768s_to_plug_in)):
+                COUNT = torch.add(COUNT, new_768s_to_plug_in[i])
+            new_768s_to_plug_in = COUNT
+        if shot_fusion == 'max' and shot_num != 1:
+            if isinstance(new_768s_to_plug_in, list):
                 new_768s_to_plug_in = torch.stack(new_768s_to_plug_in, 0)
-                new_768s_to_plug_in = torch.max(new_768s_to_plug_in,0).values
-        if shot_fusion=='residual' and shot_num!=1:
-            if isinstance(new_768s_to_plug_in,list):
+                new_768s_to_plug_in = torch.max(new_768s_to_plug_in, 0).values
+        if shot_fusion == 'residual' and shot_num != 1:
+            if isinstance(new_768s_to_plug_in, list):
                 new_768s_to_plug_in = torch.stack(new_768s_to_plug_in, 0)
-                new_768s_to_plug_in = torch.mean(new_768s_to_plug_in,0).values
-        if shot_fusion!='concat':
-            shot_num=1
+                new_768s_to_plug_in = torch.mean(new_768s_to_plug_in, 0).values
+        if shot_fusion != 'concat':
+            shot_num = 1
+        if not self.training and shot_num != 1:
+            if isinstance(new_768s_to_plug_in, list):
+                new_768s_to_plug_in = torch.stack(new_768s_to_plug_in, 0).mean(0)
+            elif torch.is_tensor(new_768s_to_plug_in) and new_768s_to_plug_in.dim() > 1:
+                new_768s_to_plug_in = new_768s_to_plug_in.mean(0)
+            shot_num = 1
         if self.training:  # in train phase, positive_map is 0-1value few-hot mask liked 256-vector
             # p_joint_place=torch.tensor(positive_map.argmax(dim=1))
             for latei in range(100):
-                if positive_map[0,positive_map[0,:].argmax(dim=0)+latei]==0:
-                    the_next_dot_place=positive_map[0,:].argmax(dim=0)+latei
+                if positive_map[0, positive_map[0, :].argmax(dim=0) + latei] == 0:
+                    the_next_dot_place = positive_map[0, :].argmax(dim=0) + latei
                     break
             if self.cfg.IMPROMPT.override_text_prompt:
                 the_next_dot_place -= 1
@@ -478,11 +515,9 @@ class GeneralizedVLRCNN(nn.Module):
                 the_next_dot_place = tar_dict_key[-1] + 1
                 if self.cfg.IMPROMPT.override_text_prompt:
                     the_next_dot_place -= 1
-                if shot_num > 1:
+                if shot_num >= 1:
                     if the_next_dot_place not in tar_dict_key:
                         tar_dict_key.append(the_next_dot_place)
-                    for i in range(shot_num-1):
-                        tar_dict_key.append(255-i)
                     positive_map.update({int(labels[0]): tar_dict_key})
             except:
                 return positive_map, position_of_lang_embedding
@@ -497,14 +532,372 @@ class GeneralizedVLRCNN(nn.Module):
             #     for ind in range(len(the_next_dict_key)):
             #         the_next_dict_key[ind]+=1
         # position_of_lang_embedding[:, the_next_dot_place, :] = position_of_lang_embedding[:, the_next_dot_place - 1, :]
-        if shot_num==1 or self.training:
-            position_of_lang_embedding[:, the_next_dot_place, :] = new_768s_to_plug_in
+        if shot_num == 1 or self.training:
+            new_768s_expanded = new_768s_to_plug_in.unsqueeze(0).unsqueeze(0)  # [768] → [1,1,768]
+            new_768s_expanded = new_768s_expanded.to(dtype=position_of_lang_embedding.dtype)  # 对齐dtype
+            idx = torch.tensor([[[the_next_dot_place]]],
+                               dtype=torch.long,
+                               device=position_of_lang_embedding.device)
+            idx_expanded = idx.expand(-1, -1, 768)  # [1,1,1] → [1,1,768]
+            position_of_lang_embedding = position_of_lang_embedding.scatter_(
+                dim=1,  # 针对seq_len维度（第1维）替换
+                index=idx_expanded,  # 替换位置索引
+                src=new_768s_expanded  # 替换值（dtype已对齐）
+            )
         else:
-            position_of_lang_embedding[:, the_next_dot_place, :] = new_768s_to_plug_in[0]
-            for shot_i in range(len(new_768s_to_plug_in)-1):
-                position_of_lang_embedding[:,-shot_i,:]=new_768s_to_plug_in[shot_i+1]
+            new_768s_expanded = new_768s_to_plug_in.unsqueeze(0).unsqueeze(0)  # [768] → [1,1,768]
+            new_768s_expanded = new_768s_expanded.to(dtype=position_of_lang_embedding.dtype)  # 对齐dtype
+            idx = torch.tensor([[[the_next_dot_place]]],
+                               dtype=torch.long,
+                               device=position_of_lang_embedding.device)
+            idx_expanded = idx.expand(-1, -1, 768)  # [1,1,1] → [1,1,768]
+            position_of_lang_embedding = position_of_lang_embedding.scatter_(
+                dim=1,  # 针对seq_len维度（第1维）替换
+                index=idx_expanded,  # 替换位置索引
+                src=new_768s_expanded  # 替换值（dtype已对齐）
+            )
         # position_of_lang_embedding = position_of_lang_embedding[:,:256,:]
         return positive_map, position_of_lang_embedding
+
+    def _infer_support_images_per_class(self):
+        dataset_name = self.cfg.DATASETS.TRAIN[0] if len(self.cfg.DATASETS.TRAIN) > 0 else ""
+        matched = re.search(r"(\d+)shot", dataset_name)
+        if matched:
+            return max(1, int(matched.group(1)))
+        return max(1, int(self.cfg.IMPROMPT.shot_num))
+
+    def _resolve_support_seed(self):
+        explicit_seed = int(getattr(self.cfg.IMPROMPT, "support_prompt_seed", -1))
+        if explicit_seed >= 0:
+            return explicit_seed
+        shuffle_seed = int(getattr(self.cfg.DATASETS, "SHUFFLE_SEED", 0))
+        if shuffle_seed != 0:
+            return shuffle_seed
+        return int(getattr(self.cfg.SOLVER, "SEED", 0))
+
+    def _normalize_support_path(self, path_value):
+        if path_value is None:
+            return None
+        if os.path.isabs(path_value):
+            return path_value
+        glip_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        return os.path.abspath(os.path.join(glip_root, path_value))
+
+    def _resolve_support_manifest_path(self, dataset_name, shot_num, support_seed):
+        glip_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        return os.path.join(
+            glip_root,
+            "domain_shifts",
+            "support_manifests",
+            dataset_name,
+            "{}shot_seed{}.json".format(int(shot_num), int(support_seed)),
+        )
+
+    def _resolve_support_dataset_args(self):
+        from maskrcnn_benchmark.config.paths_catalog import DatasetCatalog
+
+        use_train_support = (
+            self.cfg.IMPROMPT.gvl == -1
+            and getattr(self.cfg.IMPROMPT, "use_trainset_support_cache", False)
+            and getattr(self.cfg.IMPROMPT, "support_apply_during_training", True)
+            and len(self.cfg.DATASETS.TRAIN) > 0
+        )
+        if use_train_support:
+            dataset_name = self.cfg.DATASETS.TRAIN[0]
+        elif (not self.training) and len(self.cfg.DATASETS.TEST) > 0:
+            dataset_name = self.cfg.DATASETS.TEST[0]
+        else:
+            dataset_name = self.cfg.DATASETS.TRAIN[0]
+        dataset_def = DatasetCatalog.get(dataset_name)
+        dataset_args = dataset_def["args"]
+        img_folder = dataset_args.get("img_folder", dataset_args.get("root", dataset_args.get("img_dir")))
+        ann_file = dataset_args["ann_file"]
+
+        img_folder = self._normalize_support_path(img_folder)
+        ann_file = self._normalize_support_path(ann_file)
+
+        if dataset_name == "coco1s_grounding_train":
+            img_folder = "/home/data/jy/GLIP/DATASET/coco1s/train2017"
+            ann_file = "/home/data/jy/GLIP/DATASET/coco1s/annotations/instances_train2017.json"
+
+        return dataset_name, img_folder, ann_file
+
+    def _ann_to_binary_mask(self, ann, height, width):
+        seg = ann.get("segmentation")
+        if isinstance(seg, list) and len(seg) > 0:
+            rles = maskUtils.frPyObjects(seg, height, width)
+            rle = maskUtils.merge(rles)
+            mask = maskUtils.decode(rle)
+        elif isinstance(seg, dict) and "counts" in seg:
+            rle = dict(seg)
+            if isinstance(rle.get("counts"), bytes):
+                rle["counts"] = rle["counts"].decode("utf-8")
+            mask = maskUtils.decode(rle)
+        elif ann.get("bbox") is not None:
+            x, y, w, h = ann["bbox"]
+            mask = np.zeros((height, width), dtype=np.uint8)
+            x1 = max(0, int(np.floor(x)))
+            y1 = max(0, int(np.floor(y)))
+            x2 = min(width, int(np.ceil(x + w)))
+            y2 = min(height, int(np.ceil(y + h)))
+            if x2 > x1 and y2 > y1:
+                mask[y1:y2, x1:x2] = 1
+            return mask.astype(np.float32)
+        else:
+            return None
+
+        if mask is None:
+            return None
+        if mask.ndim == 3:
+            mask = mask[:, :, 0]
+        return (mask > 0).astype(np.float32)
+
+    def _prepare_support_image_tensor(self, image_bgr, out_h, out_w):
+        from ..evaluation_utils import norm
+
+        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        resized = cv2.resize(image_rgb, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+        image_tensor = torch.from_numpy(resized).permute(2, 0, 1).float() / 255.0
+        return norm(image_tensor)
+
+    def _resize_mask_to_input(self, mask_np, out_h, out_w):
+        resized = cv2.resize(mask_np.astype(np.uint8), (out_w, out_h), interpolation=cv2.INTER_NEAREST)
+        return (resized > 0).astype(np.float32)
+
+    def _build_mask_prompt(self, image_tensor, mask_np):
+        from ..evaluation_utils import img_preprocess
+
+        return img_preprocess((None, [image_tensor], [mask_np]), blur=3, bg_fac=0.1)[0]
+
+    def _build_bbox_prompt(self, image_tensor, mask_np):
+        return self._build_mask_prompt(image_tensor, mask_np)
+
+    def _build_contour_prompt(self, image_tensor, mask_np):
+        from ..evaluation_utils import img_preprocess
+
+        contour_mask = np.zeros_like(mask_np, dtype=np.uint8)
+        contours, _ = cv2.findContours(mask_np.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if len(contours) == 0:
+            return None
+        cv2.drawContours(contour_mask, contours, -1, color=1, thickness=2)
+        contour_mask = contour_mask.astype(np.float32)
+        return img_preprocess((None, [image_tensor], [contour_mask]), blur=3, bg_fac=0.1)[0]
+
+    def _build_centroid_prompt(self, image_tensor, class_masks_np):
+        from ..evaluation_utils import img_preprocess
+
+        if len(class_masks_np) == 0:
+            return None
+        centroid_mask = np.zeros_like(class_masks_np[0], dtype=np.uint8)
+        for mask_np in class_masks_np:
+            ys, xs = np.where(mask_np > 0)
+            if len(xs) == 0:
+                continue
+            center_x = int(np.round(np.mean(xs)))
+            center_y = int(np.round(np.mean(ys)))
+            cv2.circle(centroid_mask, (center_x, center_y), 6, color=1, thickness=-1)
+        if centroid_mask.sum() == 0:
+            return None
+        centroid_mask = centroid_mask.astype(np.float32)
+        return img_preprocess((None, [image_tensor], [centroid_mask]), blur=3, bg_fac=0.1, whitelize=True)[0]
+
+    def _build_train_support_prompt_cache(self, out_h, out_w):
+        dataset_name, img_folder, ann_file = self._resolve_support_dataset_args()
+        cache_meta = (dataset_name, ann_file, int(out_h), int(out_w))
+        if self.train_support_prompt_cache is not None and self.train_support_prompt_cache_meta == cache_meta:
+            return self.train_support_prompt_cache
+
+        from pycocotools.coco import COCO
+
+        coco = COCO(ann_file)
+        json_cat_ids = coco.getCatIds()
+        json_to_contiguous = {cat_id: idx + 1 for idx, cat_id in enumerate(json_cat_ids)}
+        max_images_per_class = self._infer_support_images_per_class()
+        support_seed = self._resolve_support_seed()
+        manifest_path = self._resolve_support_manifest_path(dataset_name, max_images_per_class, support_seed)
+
+        class_to_image_ids = {contiguous_id: [] for contiguous_id in json_to_contiguous.values()}
+        manifest_loaded = False
+        if os.path.exists(manifest_path):
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    manifest_data = json.load(f)
+                manifest_loaded = True
+                for cls_id, image_ids in manifest_data.get("selected_per_class", {}).items():
+                    cls_key = int(cls_id)
+                    if cls_key not in class_to_image_ids:
+                        continue
+                    class_to_image_ids[cls_key] = [
+                        int(image_id) for image_id in image_ids[:max_images_per_class]
+                    ]
+            except Exception as exc:
+                print("[IMPROMPT] failed to load support manifest {}: {}".format(manifest_path, exc))
+                manifest_loaded = False
+
+        if not manifest_loaded:
+            rng = random.Random(support_seed)
+            class_to_image_set = {contiguous_id: set() for contiguous_id in json_to_contiguous.values()}
+            for ann in coco.dataset.get("annotations", []):
+                ann_cls = json_to_contiguous.get(ann.get("category_id"))
+                if ann_cls is None:
+                    continue
+                class_to_image_set[ann_cls].add(ann["image_id"])
+            for cls_id in sorted(class_to_image_set.keys()):
+                image_ids = list(class_to_image_set[cls_id])
+                rng.shuffle(image_ids)
+                class_to_image_ids[cls_id] = image_ids[:min(max_images_per_class, len(image_ids))]
+
+        prompt_cache = {}
+        prompt_stats = {}
+        for cls_id, image_ids in class_to_image_ids.items():
+            if len(image_ids) == 0:
+                continue
+            bbox_prompts = []
+            mask_prompts = []
+            contour_prompts = []
+            centroid_prompts = []
+            used_images = 0
+            instance_count = 0
+            for image_id in image_ids:
+                image_info = coco.loadImgs([image_id])[0]
+                image_path = os.path.join(img_folder, image_info["file_name"])
+                image_bgr = cv2.imread(image_path, cv2.IMREAD_COLOR)
+                if image_bgr is None:
+                    continue
+                image_tensor = self._prepare_support_image_tensor(image_bgr, out_h, out_w)
+                ann_ids = coco.getAnnIds(imgIds=[image_id], iscrowd=None)
+                anns = coco.loadAnns(ann_ids)
+                class_masks = []
+                class_has_instance = False
+                for ann in anns:
+                    ann_cls = json_to_contiguous.get(ann.get("category_id"))
+                    if ann_cls != cls_id:
+                        continue
+                    mask_np = self._ann_to_binary_mask(ann, image_info["height"], image_info["width"])
+                    if mask_np is None:
+                        continue
+                    mask_np = self._resize_mask_to_input(mask_np, out_h, out_w)
+                    if mask_np.sum() <= 0:
+                        continue
+                    class_has_instance = True
+                    class_masks.append(mask_np)
+                    bbox_prompt = self._build_bbox_prompt(image_tensor, mask_np)
+                    mask_prompt = self._build_mask_prompt(image_tensor, mask_np)
+                    contour_prompt = self._build_contour_prompt(image_tensor, mask_np)
+                    if bbox_prompt is not None:
+                        bbox_prompts.append(bbox_prompt.unsqueeze(0).cpu())
+                    if mask_prompt is not None:
+                        mask_prompts.append(mask_prompt.unsqueeze(0).cpu())
+                    if contour_prompt is not None:
+                        contour_prompts.append(contour_prompt.unsqueeze(0).cpu())
+                    instance_count += 1
+                if class_has_instance:
+                    used_images += 1
+                centroid_prompt = self._build_centroid_prompt(image_tensor, class_masks)
+                if centroid_prompt is not None:
+                    centroid_prompts.append(centroid_prompt.unsqueeze(0).cpu())
+
+            if len(bbox_prompts) > 0 or len(mask_prompts) > 0 or len(contour_prompts) > 0 or len(centroid_prompts) > 0:
+                prompt_cache[cls_id] = {
+                    "bbox": bbox_prompts,
+                    "mask": mask_prompts,
+                    "contour": contour_prompts,
+                    "centroid": centroid_prompts,
+                }
+                prompt_stats[cls_id] = {
+                    "images": used_images,
+                    "instances": instance_count,
+                    "bbox_prompts": len(bbox_prompts),
+                    "mask_prompts": len(mask_prompts),
+                    "contour_prompts": len(contour_prompts),
+                    "centroid_prompts": len(centroid_prompts),
+                }
+
+        self.train_support_prompt_cache = prompt_cache
+        self.train_support_prompt_cache_meta = cache_meta
+        self.train_support_prompt_cache_stats = prompt_stats
+        print("[IMPROMPT] loaded train support cache from {} with {} classes (seed={}, shots={}, manifest={})".format(
+            dataset_name, len(prompt_cache), support_seed, max_images_per_class, manifest_loaded
+        ))
+        if manifest_loaded:
+            print("[IMPROMPT] support manifest path: {}".format(manifest_path))
+        for cls_id in sorted(prompt_stats.keys()):
+            stat = prompt_stats[cls_id]
+            print("[IMPROMPT] class {} -> {} images, {} instances, bbox {}, mask {}, contour {}, centroid {}".format(
+                cls_id, stat["images"], stat["instances"], stat["bbox_prompts"], stat["mask_prompts"], stat["contour_prompts"], stat["centroid_prompts"]
+            ))
+        return prompt_cache
+
+    def _encode_support_prompt(self, prompt_tensor):
+        prompt_tensor = prompt_tensor.cuda().type(torch.float32)
+        reference_embedding = self.backbone(prompt_tensor)
+        if self.cfg.IMPROMPT.map_module == 'mlp':
+            visual_embeding_flatten = []
+            for ii, feat_per_level in enumerate(reference_embedding[-1:]):
+                feat_per_level = self.adaptivepool_of_stages[ii](feat_per_level)
+                bs, c, h, w = feat_per_level.shape
+                feat = permute_and_flatten(feat_per_level, bs, 1, c, h, w)
+                visual_embeding_flatten.append(feat)
+            visual_embeding_flatten = cat(visual_embeding_flatten, dim=1)
+            return self.fcto768(visual_embeding_flatten.contiguous().view(-1, 49 * 256))[0, :]
+        return self.fcto768(reference_embedding)
+
+    def _get_active_support_class_ids(self, available_class_ids, targets=None, positive_map=None):
+        available_class_ids = sorted({int(x) for x in available_class_ids})
+        if not getattr(self.cfg.IMPROMPT, "support_active_classes_only", True):
+            return available_class_ids
+
+        active_class_ids = set()
+        if targets is not None and len(targets) > 0:
+            try:
+                labels = targets[0].extra_fields["labels"]
+                active_class_ids.update(int(x) for x in labels.tolist())
+            except Exception:
+                pass
+        if (not self.training) and isinstance(positive_map, dict):
+            active_class_ids.update(int(x) for x in positive_map.keys())
+
+        filtered = [cls_id for cls_id in available_class_ids if cls_id in active_class_ids]
+        return filtered if len(filtered) > 0 else available_class_ids
+
+    def _build_test_support_class_embeddings(self, images, targets=None, positive_map=None):
+        prompt_cache = self._build_train_support_prompt_cache(images.tensors[0].shape[-2], images.tensors[0].shape[-1])
+        class_embeddings = {}
+        prompts_per_branch = max(1, int(self.cfg.IMPROMPT.shot_num))
+        use_all_instances = bool(getattr(self.cfg.IMPROMPT, "support_use_all_instances", True))
+        branch_weights = {
+            "bbox": float(getattr(self.cfg.IMPROMPT, "support_branch_bbox_weight", 1.0)),
+            "mask": float(getattr(self.cfg.IMPROMPT, "support_branch_mask_weight", 0.05)),
+            "contour": float(getattr(self.cfg.IMPROMPT, "support_branch_contour_weight", 0.05)),
+            "centroid": float(getattr(self.cfg.IMPROMPT, "support_branch_centroid_weight", 0.05)),
+        }
+        active_class_ids = self._get_active_support_class_ids(prompt_cache.keys(), targets=targets, positive_map=positive_map)
+        for cls_id in active_class_ids:
+            branch_prompts = prompt_cache.get(cls_id, {})
+            weighted_embeddings = []
+            weight_values = []
+            for branch_name in ["bbox", "mask", "contour", "centroid"]:
+                prompts = branch_prompts.get(branch_name, [])
+                branch_weight = branch_weights.get(branch_name, 0.0)
+                if len(prompts) == 0 or branch_weight <= 0:
+                    continue
+                selected_prompts = prompts if use_all_instances else prompts[:prompts_per_branch]
+                for prompt_tensor in selected_prompts:
+                    weighted_embeddings.append(self._encode_support_prompt(prompt_tensor))
+                    weight_values.append(branch_weight)
+            if len(weighted_embeddings) == 0:
+                continue
+            emb_stack = torch.stack(weighted_embeddings, dim=0)
+            weight_tensor = torch.tensor(weight_values, device=emb_stack.device, dtype=emb_stack.dtype).unsqueeze(1)
+            class_embeddings[cls_id] = (emb_stack * weight_tensor).sum(dim=0) / weight_tensor.sum().clamp(min=1e-6)
+        return class_embeddings
+
+    def _build_dummy_reference_map(self, class_label):
+        dummy_bbox = torch.tensor([[0, 0, 1, 1]], dtype=torch.float32)
+        dummy_boxlist = BoxList(dummy_bbox, (1, 1), mode="xyxy")
+        dummy_boxlist.add_field("labels", torch.tensor([int(class_label)], dtype=torch.int64))
+        return [dummy_boxlist]
+
     def forward(self,
                 images,
                 targets=None,
@@ -572,12 +965,12 @@ class GeneralizedVLRCNN(nn.Module):
                                    "attention_mask": tokenized.attention_mask}
                 if self.cfg.use_bitfit:
                     for name, param in self.language_backbone.named_parameters():
-                        if 'bias' not in name :
+                        if 'bias' not in name:
                             param.requires_grad = False
                         else:
                             param.requires_grad = True
                     for name, param in self.backbone.named_parameters():
-                        if 'bias' not in name :
+                        if 'bias' not in name:
                             param.requires_grad = False
                         else:
                             param.requires_grad = True
@@ -603,7 +996,7 @@ class GeneralizedVLRCNN(nn.Module):
                 else:
                     if self.cfg.FROZEE_BERT:
                         for name, param in self.language_backbone.named_parameters():
-                            if 'adapter' not in name: ##wuyongjian edit: here is for the text adapter ABC
+                            if 'adapter' not in name:  ##wuyongjian edit: here is for the text adapter ABC
                                 param.requires_grad = False
                             else:
                                 param.requires_grad = True
@@ -614,9 +1007,9 @@ class GeneralizedVLRCNN(nn.Module):
                     else:
                         language_dict_features = self.language_backbone(tokenizer_input)
                 if self.cfg.use_maple:
-                    language_dict_features,maple_project_out=language_dict_features
+                    language_dict_features, maple_project_out = language_dict_features
                 if not self.training and positive_map is not None:
-                    positive_map=regenerate_positive_map(tokenizer_input,positive_map)
+                    positive_map = regenerate_positive_map(tokenizer_input, positive_map)
                 # ONE HOT
                 if self.cfg.DATASETS.ONE_HOT:
                     new_masks = torch.zeros_like(language_dict_features['masks'],
@@ -631,7 +1024,7 @@ class GeneralizedVLRCNN(nn.Module):
                 language_dict_features["mlm_labels"] = mlm_labels
 
         # visual embedding
-        G_vl=self.cfg.generalized_vl
+        G_vl = self.cfg.generalized_vl
         if G_vl:
             swint_feature_c4 = None
             FROZEE_SWINT = True
@@ -644,9 +1037,9 @@ class GeneralizedVLRCNN(nn.Module):
             USE_ADAPTER_conv11 = False
         if FROZEE_SWINT:
             # with torch.no_grad():  # wyj : add to freeze visual backbone!!!!!!!!!!!!!!!!!!!
-            for name,param in self.backbone.named_parameters():
+            for name, param in self.backbone.named_parameters():
                 if 'adapter' not in name and 'lora_' not in name:
-                    param.requires_grad=False
+                    param.requires_grad = False
                 else:
                     param.requires_grad = True
                     # if 'layers.1' in name :#or 'layers.3' in name:
@@ -670,7 +1063,7 @@ class GeneralizedVLRCNN(nn.Module):
                 visual_features, language_dict_features, swint_feature_c4 = self.backbone(inputs)
             else:
                 if self.cfg.use_maple:
-                    visual_features = self.backbone((images.tensors,maple_project_out.view(-1,192,1,1)))
+                    visual_features = self.backbone((images.tensors, maple_project_out.view(-1, 192, 1, 1)))
                 else:
                     visual_features = self.backbone(images.tensors)
         if self.cfg.print_flops:
@@ -702,23 +1095,23 @@ class GeneralizedVLRCNN(nn.Module):
         if targets:
             targets = [target.to(device)
                        for target in targets if target is not None]
-        if self.vl_cross_att>1:
-            borrow_embedding=language_dict_features['embedded'].clone()
-            cross_out0, att_out0= self.cross_attention1(visual_features[0].clone(),borrow_embedding)
-            cross_out1, att_out1= self.cross_attention2(visual_features[1].clone(), borrow_embedding)
-            cross_out2, att_out2= self.cross_attention3(visual_features[2].clone(), borrow_embedding)
-            cross_out3, att_out3= self.cross_attention4(visual_features[3].clone(), borrow_embedding)
-            cross_out4, att_out4= self.cross_attention5(visual_features[4].clone(), borrow_embedding)
-            visual_features=[cross_out0,cross_out1,cross_out2,cross_out3,cross_out4]
+        if self.vl_cross_att > 1:
+            borrow_embedding = language_dict_features['embedded'].clone()
+            cross_out0, att_out0 = self.cross_attention1(visual_features[0].clone(), borrow_embedding)
+            cross_out1, att_out1 = self.cross_attention2(visual_features[1].clone(), borrow_embedding)
+            cross_out2, att_out2 = self.cross_attention3(visual_features[2].clone(), borrow_embedding)
+            cross_out3, att_out3 = self.cross_attention4(visual_features[3].clone(), borrow_embedding)
+            cross_out4, att_out4 = self.cross_attention5(visual_features[4].clone(), borrow_embedding)
+            visual_features = [cross_out0, cross_out1, cross_out2, cross_out3, cross_out4]
         if self.cfg.apoadapter:
-            borrow_embedding=language_dict_features['embedded'].clone()
-            cross_out0, att_out0= self.cross_attention1(visual_features[0].clone(),borrow_embedding)
-            cross_out1, att_out1= self.cross_attention2(visual_features[1].clone(), borrow_embedding)
-            cross_out2, att_out2= self.cross_attention3(visual_features[2].clone(), borrow_embedding)
-            cross_out3, att_out3= self.cross_attention4(visual_features[3].clone(), borrow_embedding)
-            cross_out4, att_out4= self.cross_attention5(visual_features[4].clone(), borrow_embedding)
-            language_dict_features['embedded']=self.cross_attention_l2v(borrow_embedding,visual_features[4].clone())
-            visual_features=[cross_out0,cross_out1,cross_out2,cross_out3,cross_out4]
+            borrow_embedding = language_dict_features['embedded'].clone()
+            cross_out0, att_out0 = self.cross_attention1(visual_features[0].clone(), borrow_embedding)
+            cross_out1, att_out1 = self.cross_attention2(visual_features[1].clone(), borrow_embedding)
+            cross_out2, att_out2 = self.cross_attention3(visual_features[2].clone(), borrow_embedding)
+            cross_out3, att_out3 = self.cross_attention4(visual_features[3].clone(), borrow_embedding)
+            cross_out4, att_out4 = self.cross_attention5(visual_features[4].clone(), borrow_embedding)
+            language_dict_features['embedded'] = self.cross_attention_l2v(borrow_embedding, visual_features[4].clone())
+            visual_features = [cross_out0, cross_out1, cross_out2, cross_out3, cross_out4]
         if self.force_boxes:
             proposals = []
             for t in targets:
@@ -735,7 +1128,16 @@ class GeneralizedVLRCNN(nn.Module):
                     null_loss += 0.0 * param.sum()
                 proposal_losses = {('rpn_null_loss', null_loss)}
         else:
-            if abs(self.cfg.IMPROMPT.gvl)==1:
+            if abs(self.cfg.IMPROMPT.gvl) == 1:
+                use_trainset_support_cache = bool(
+                    self.cfg.IMPROMPT.gvl == -1
+                    and getattr(self.cfg.IMPROMPT, "use_trainset_support_cache", False)
+                    and getattr(self.cfg.IMPROMPT, "support_apply_during_training", True)
+                    and self.cfg.IMPROMPT.input_way == 'input_image_itself'
+                )
+                support_class_embeddings = self._build_test_support_class_embeddings(
+                    images, targets=targets, positive_map=positive_map
+                ) if use_trainset_support_cache else None
                 # import cv2
                 # from torchvision import transforms
                 # image_path = "/home/data/jy/GLIP/croppedfil/341/8.jpg"  # 替换为你自己的图像路径
@@ -750,12 +1152,12 @@ class GeneralizedVLRCNN(nn.Module):
                 #
                 # # 转换图像为张量并调整大小
                 # resized_tensor = transform(image)
-                if self.cfg.IMPROMPT.input_way=='first_gt_box':
+                if self.cfg.IMPROMPT.input_way == 'first_gt_box':
                     if reference_map is not None:
-                        reference_map_tensor=reference_map.unsqueeze(dim=0).cuda()
+                        reference_map_tensor = reference_map.unsqueeze(dim=0).cuda()
                     elif self.reference_image_tensor is not None:
-                        reference_map_tensor=self.reference_image_tensor
-                        reference_gt=self.reference_gt
+                        reference_map_tensor = self.reference_image_tensor
+                        reference_gt = self.reference_gt
                     else:
                         from torchvision import transforms
                         import copy
@@ -763,45 +1165,49 @@ class GeneralizedVLRCNN(nn.Module):
                         impromptcrop = imprompt.tensors[0][:, 10:130, 75:180]
                         # Define transformations
                         transform = transforms.Compose([
-                            transforms.Resize((800,800)),
+                            transforms.Resize((800, 800)),
                         ])
                         # 转换图像为张量并调整大小
                         resized_tensor = transform(impromptcrop)
                         # imprompt.tensors = resized_tensor
-                        self.reference_image_tensor=resized_tensor.unsqueeze(dim=0).cuda()
+                        self.reference_image_tensor = resized_tensor.unsqueeze(dim=0).cuda()
                         reference_map_tensor = self.reference_image_tensor
                     reference_embeding = self.backbone(reference_map_tensor)
-                elif self.cfg.IMPROMPT.input_way=='input_image_itself':
-                    if self.training:
+                elif self.cfg.IMPROMPT.input_way == 'input_image_itself':
+                    if self.training and not use_trainset_support_cache:
                         reference_map = targets
                         if self.reference_image_tensor is None or self.cfg.INPUT.FIX_RES:
-                            self.reference_image_tensor=[]
+                            self.reference_image_tensor = []
                             import copy
                             imprompt = copy.deepcopy(images)
                             from ..evaluation_utils import img_preprocess
                             bbs = targets[0].bbox
-                            self.reference_length=bbs.shape[0];labels=targets[0].extra_fields['labels']
+                            self.reference_length = bbs.shape[0];
+                            labels = targets[0].extra_fields['labels']
                             for box_id in range(bbs.shape[0]):
-                                mask_of_reference=np.zeros((images.tensors[0].shape[-2],images.tensors[0].shape[-1]))
-                                THIS_BOX=bbs[box_id,:]
-                                x1,y1,x2,y2=THIS_BOX.cpu()
-                                x1c=x1-20
-                                mask_of_reference[int(np.round(y1)):int(np.round(y2)),int(np.round(x1)):int(np.round(x2))]=1
-                                out_reference_image=[img_preprocess((None, [imprompt.tensors[0,:,:,:]], [mask_of_reference]), blur=3, bg_fac=0.1).numpy()[0]]
+                                mask_of_reference = np.zeros((images.tensors[0].shape[-2], images.tensors[0].shape[-1]))
+                                THIS_BOX = bbs[box_id, :]
+                                x1, y1, x2, y2 = THIS_BOX.cpu()
+                                x1c = x1 - 20
+                                mask_of_reference[int(np.round(y1)):int(np.round(y2)),
+                                int(np.round(x1)):int(np.round(x2))] = 1
+                                out_reference_image = [
+                                    img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_of_reference]), blur=3,
+                                                   bg_fac=0.1).numpy()[0]]
                                 if self.cfg.MODEL.MASK_ON and False:
                                     mask_np = np.zeros((800, 800), dtype=np.uint8)
-                                    mask_center = np.zeros((800, 800,8), dtype=np.uint8)
+                                    mask_center = np.zeros((800, 800, 8), dtype=np.uint8)
                                     for numi in range(bbs.shape[0]):
                                         sTHIS_BOX = bbs[numi, :]
                                         sx1, sy1, sx2, sy2 = sTHIS_BOX.cpu()
-                                        centerx=(sx1+sx2)/2
-                                        centery=(sy1+sy2)/2
-                                        for dy in range(-4,5):
-                                            for dx in range(-4,5):
-                                                mask_center[int(centery+dy),int(centerx+dx),labels[numi]]=1
+                                        centerx = (sx1 + sx2) / 2
+                                        centery = (sy1 + sy2) / 2
+                                        for dy in range(-4, 5):
+                                            for dx in range(-4, 5):
+                                                mask_center[int(centery + dy), int(centerx + dx), labels[numi]] = 1
                                     mask_contour = np.zeros((800, 800, 3), dtype=np.uint8)
                                     mask_polygons = reference_map[0].extra_fields['masks'].polygons
-                                    polygon=mask_polygons[box_id]
+                                    polygon = mask_polygons[box_id]
                                     pts = polygon.polygons[0]
                                     ptss = pts.view((-1, 2)).numpy().reshape((-1, 1, 2)).astype(np.int32)
                                     cv2.fillPoly(mask_np, [ptss], color=1)
@@ -809,48 +1215,72 @@ class GeneralizedVLRCNN(nn.Module):
                                                                            cv2.CHAIN_APPROX_SIMPLE)
                                     cv2.drawContours(mask_contour, contours, -1, (255, 255, 255), 3)
                                     mask_contour = mask_contour[:, :, 0]
-                                    mask_contour=mask_contour/255
-                                    out_reference_image_mask = [ img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_np]),     blur=3, bg_fac=0.1).numpy()[0]]
-                                    from skimage import io,transform
-                                    oriim=io.imread("/home/data/jy/GLIP/DATASET/coco1s/train2017/"+'%012d.png'%idx)
+                                    mask_contour = mask_contour / 255
+                                    out_reference_image_mask = [
+                                        img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_np]), blur=3,
+                                                       bg_fac=0.1).numpy()[0]]
+                                    from skimage import io, transform
+                                    oriim = io.imread(
+                                        "/home/data/jy/GLIP/DATASET/coco1s/train2017/" + '%012d.png' % idx)
                                     io.imsave(
-                                        "/home/data/jy/sucai/out_reference_image_ORI{}.png".format(idx),oriim)
-                                    os.system('cp '+"/home/data/jy/GLIP/OUTPUTcoco1s_2017_val/GT/"+'%012d.jpg '%idx + "/home/data/jy/sucai/out_reference_image_GT{}.png".format(idx))
-                                    im800=torch.from_numpy(transform.resize(oriim,(800,800))).permute(2,0,1)
+                                        "/home/data/jy/sucai/out_reference_image_ORI{}.png".format(idx), oriim)
+                                    os.system(
+                                        'cp ' + "/home/data/jy/GLIP/OUTPUTcoco1s_2017_val/GT/" + '%012d.jpg ' % idx + "/home/data/jy/sucai/out_reference_image_GT{}.png".format(
+                                            idx))
+                                    im800 = torch.from_numpy(transform.resize(oriim, (800, 800))).permute(2, 0, 1)
                                     import matplotlib.pyplot as plt
-                                    k=20;bg_fac=0.4;blur=3
+                                    k = 20;
+                                    bg_fac = 0.4;
+                                    blur = 3
                                     try:
-                                        out_reference_image_contour = [ img_preprocess((None, [im800], [mask_contour]), blur=3, bg_fac=bg_fac, whitelize=True).numpy()[0]]
-                                        io.imsave("/home/data/jy/sucai/out_reference_image_contour{}_{}.png".format(idx,box_id),out_reference_image_contour[0].transpose(1, 2, 0)[max(0,int(y1-k)):int(y2+k),max(0,int(x1-k)):int(x2+k),:])
-                                        out_reference_image_mask = [  img_preprocess((None, [im800], [mask_np ]), blur=3, bg_fac=bg_fac, whitelize=True).numpy()[0]]
-                                        for cnum in range(1,8):
-                                            out_reference_image_center = [   img_preprocess((None, [im800], [mask_center[:,:,cnum]]), blur=3, bg_fac=0.2,  whitelize=True).numpy()[0]]
+                                        out_reference_image_contour = [
+                                            img_preprocess((None, [im800], [mask_contour]), blur=3, bg_fac=bg_fac,
+                                                           whitelize=True).numpy()[0]]
+                                        io.imsave("/home/data/jy/sucai/out_reference_image_contour{}_{}.png".format(idx,
+                                                                                                                    box_id),
+                                                  out_reference_image_contour[0].transpose(1, 2, 0)[
+                                                  max(0, int(y1 - k)):int(y2 + k), max(0, int(x1 - k)):int(x2 + k), :])
+                                        out_reference_image_mask = [
+                                            img_preprocess((None, [im800], [mask_np]), blur=3, bg_fac=bg_fac,
+                                                           whitelize=True).numpy()[0]]
+                                        for cnum in range(1, 8):
+                                            out_reference_image_center = [
+                                                img_preprocess((None, [im800], [mask_center[:, :, cnum]]), blur=3,
+                                                               bg_fac=0.2, whitelize=True).numpy()[0]]
                                             # plt.imshow(out_reference_image_center[0].transpose(1, 2, 0));plt.show();
-                                            io.imsave("/home/data/jy/sucai/out_reference_image_center{}_{}.png".format(idx,cnum),  out_reference_image_center[0].transpose(1, 2, 0))
-    
-                                        out_reference_image = [  img_preprocess((None, [im800], [mask_of_reference]), blur=3, bg_fac=bg_fac,whitelize=True).numpy()[0]]
+                                            io.imsave(
+                                                "/home/data/jy/sucai/out_reference_image_center{}_{}.png".format(idx,
+                                                                                                                 cnum),
+                                                out_reference_image_center[0].transpose(1, 2, 0))
+
+                                        out_reference_image = [
+                                            img_preprocess((None, [im800], [mask_of_reference]), blur=3, bg_fac=bg_fac,
+                                                           whitelize=True).numpy()[0]]
                                         io.imsave(
                                             "/home/data/jy/sucai/out_reference_image_mask{}_{}.png".format(idx,
                                                                                                            box_id),
-                                            out_reference_image_mask[0].transpose(1, 2, 0)[max(0,int(y1-k)):int(y2+k),max(0,int(x1-k)):int(x2+k),:])
+                                            out_reference_image_mask[0].transpose(1, 2, 0)[
+                                            max(0, int(y1 - k)):int(y2 + k), max(0, int(x1 - k)):int(x2 + k), :])
                                         io.imsave(
                                             "/home/data/jy/sucai/out_reference_image{}_{}.png".format(idx, box_id),
-                                            out_reference_image[0].transpose(1, 2, 0)[max(0,int(y1-k)):int(y2+k),max(0,int(x1-k)):int(x2+k),:])
-                                        VIS_IM=im800.permute(1,2,0).numpy()
-                                        pred_results=targets[0].extra_fields['masks'].polygons
-                                        for pid,pred_r in enumerate(pred_results):
+                                            out_reference_image[0].transpose(1, 2, 0)[max(0, int(y1 - k)):int(y2 + k),
+                                            max(0, int(x1 - k)):int(x2 + k), :])
+                                        VIS_IM = im800.permute(1, 2, 0).numpy()
+                                        pred_results = targets[0].extra_fields['masks'].polygons
+                                        for pid, pred_r in enumerate(pred_results):
                                             segmentation = pred_r.polygons[0]  # 格式: [[x1,y1, x2,y2, ..., xn,yn]]
-                                            cnt = segmentation.view(-1,2).numpy()
-                                            color = [255,0,0]
+                                            cnt = segmentation.view(-1, 2).numpy()
+                                            color = [255, 0, 0]
                                             fig = plt.gcf()
-                                            fig.set_size_inches(2, 2 )
-                                            ax=plt.subplot()
+                                            fig.set_size_inches(2, 2)
+                                            ax = plt.subplot()
                                             ax.spines['top'].set_visible(False)
                                             ax.spines['right'].set_visible(False)
                                             ax.spines['bottom'].set_visible(False)
                                             ax.spines['left'].set_visible(False)
                                             plt.imshow(VIS_IM)
-                                            plt.plot(cnt[:,0],cnt[:,1],color='lime' if labels[pid]==2 else 'r',linewidth=3)
+                                            plt.plot(cnt[:, 0], cnt[:, 1], color='lime' if labels[pid] == 2 else 'r',
+                                                     linewidth=3)
                                             plt.subplots_adjust(left=0.0, right=1, top=1, bottom=0,
                                                                 wspace=0, hspace=0)
                                             plt.gca().xaxis.set_major_locator(plt.NullLocator())
@@ -877,12 +1307,17 @@ class GeneralizedVLRCNN(nn.Module):
 
                                     except:
                                         pass
-                                    out_reference_image_contour = [       img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_contour]), blur=3,bg_fac=0.1).numpy()[0]]
-                                    out_reference_image_contour = [ img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_contour]), blur=3,  bg_fac=0.1).numpy()[0]]
-                                out_tensor=torch.from_numpy(out_reference_image[0])#.permute(1,2,0).numpy()
-                                self.reference_image_tensor.append(out_tensor.unsqueeze(0).cuda().type(torch.float32))#caution:it is required to make sure data type
-                        selected_reference_ID=random.randint(0,self.reference_length-1)
-                        output_to_feed_to_backbone=self.reference_image_tensor[selected_reference_ID]
+                                    out_reference_image_contour = [
+                                        img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_contour]), blur=3,
+                                                       bg_fac=0.1).numpy()[0]]
+                                    out_reference_image_contour = [
+                                        img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_contour]), blur=3,
+                                                       bg_fac=0.1).numpy()[0]]
+                                out_tensor = torch.from_numpy(out_reference_image[0])  # .permute(1,2,0).numpy()
+                                self.reference_image_tensor.append(out_tensor.unsqueeze(0).cuda().type(
+                                    torch.float32))  # caution:it is required to make sure data type
+                        selected_reference_ID = random.randint(0, self.reference_length - 1)
+                        output_to_feed_to_backbone = self.reference_image_tensor[selected_reference_ID]
                         keep = []
                         if self.cfg.IMPROMPT.embed_768_to_lang_adaptively:
                             if torch.is_tensor(positive_map):
@@ -897,18 +1332,21 @@ class GeneralizedVLRCNN(nn.Module):
                                         if box_label == targets[0].extra_fields['labels'][selected_reference_ID]:
                                             selected_positive_map[boxi] = True
                                     positive_map = positive_map[selected_positive_map]
-                        if self.cfg.IMPROMPT.train_gt_1_per_class==0:
+                        if self.cfg.IMPROMPT.train_gt_1_per_class == 0:
                             keep.append(selected_reference_ID)
                             targets[0] = targets[0].__getitem__(keep, restricted=True)
-                        elif self.cfg.IMPROMPT.train_gt_1_per_class>0:
-                            for boxi,box_label in enumerate(targets[0].extra_fields['labels']):
-                                if box_label==targets[0].extra_fields['labels'][selected_reference_ID]:
+                        elif self.cfg.IMPROMPT.train_gt_1_per_class > 0:
+                            for boxi, box_label in enumerate(targets[0].extra_fields['labels']):
+                                if box_label == targets[0].extra_fields['labels'][selected_reference_ID]:
                                     keep.append(boxi)
                             targets[0] = targets[0].__getitem__(keep, restricted=True)
 
-                    else:#wuyongjian: when test, it maybe ccrcc to eval_1shot ,or coco to check if training time long enough
+                    else:  # wuyongjian: when test, it maybe ccrcc to eval_1shot ,or coco to check if training time long enough
+                        # Default to train-set support prompts during testing when the
+                        # conservative cache is enabled. The legacy per-test-image bbox
+                        # prompt path remains as a fallback when disabled.
                         ##################################################prepare imprompt (tensor format) as output_to_feed_to_backbone,2 option:save_oneshot_imprompts in history_ref or using temp
-                        if self.cfg.IMPROMPT.save_oneshot_imprompts:
+                        if not use_trainset_support_cache and self.cfg.IMPROMPT.save_oneshot_imprompts:
                             self.reference_image_tensor_make_sure_same_dataset = []
                             import copy
                             imprompt = copy.deepcopy(images)
@@ -916,7 +1354,7 @@ class GeneralizedVLRCNN(nn.Module):
                             bbs = reference_map[0].bbox
                             self.reference_length_make_sure_same_dataset = bbs.shape[0]
                             for box_id in range(bbs.shape[0]):
-                                mask_of_reference=np.zeros((images.tensors[0].shape[-2],images.tensors[0].shape[-1]))
+                                mask_of_reference = np.zeros((images.tensors[0].shape[-2], images.tensors[0].shape[-1]))
                                 THIS_BOX = bbs[box_id, :]
                                 x1, y1, x2, y2 = THIS_BOX.cpu()
                                 mask_of_reference[int(np.round(y1)):int(np.round(y2)),
@@ -925,57 +1363,71 @@ class GeneralizedVLRCNN(nn.Module):
                                     img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_of_reference]), blur=3,
                                                    bg_fac=0.1).numpy()[0]]
                                 out_tensor = torch.from_numpy(out_reference_image[0])  # .permute(1,2,0).numpy()
-                                self.reference_image_tensor_make_sure_same_dataset.append(out_tensor.unsqueeze(0).cuda().type(
-                                    torch.float32))  # caution:it is required to make sure data type
+                                self.reference_image_tensor_make_sure_same_dataset.append(
+                                    out_tensor.unsqueeze(0).cuda().type(
+                                        torch.float32))  # caution:it is required to make sure data type
                             try:
-                                selected_reference_ID=random.randint(0, self.reference_length_make_sure_same_dataset - 1)
-                                selected_reference_label=reference_map[0].extra_fields['labels'][selected_reference_ID]
+                                selected_reference_ID = random.randint(0,
+                                                                       self.reference_length_make_sure_same_dataset - 1)
+                                selected_reference_label = reference_map[0].extra_fields['labels'][
+                                    selected_reference_ID]
                                 try:
-                                    NOT_ENOUGH_REFERENCES=(self.history_reference_image_tensor[selected_reference_label].shape[0]<self.cfg.IMPROMPT.shot_num)
+                                    NOT_ENOUGH_REFERENCES = (
+                                                self.history_reference_image_tensor[selected_reference_label].shape[
+                                                    0] < self.cfg.IMPROMPT.shot_num)
                                 except:
-                                    NOT_ENOUGH_REFERENCES=True
+                                    NOT_ENOUGH_REFERENCES = True
                                 if DEBUG:
                                     from skimage import io
                                     im = io.imread(dataset.root + dataset.coco.imgs[i]['file_name']);
-                                    imt=torch.from_numpy(im).permute(2,0,1)
+                                    imt = torch.from_numpy(im).permute(2, 0, 1)
                                     from torchvision.transforms import functional as F
-                                    im8=F.resize(imt,(800,800)).to(torch.float32)
+                                    im8 = F.resize(imt, (800, 800)).to(torch.float32)
                                     out_image = [
                                         img_preprocess((None, [im8], [mask_of_reference]),
                                                        blur=3,
                                                        bg_fac=0.5).numpy()[0]]
-                                    show_im=out_image[0].transpose(1, 2, 0).astype(np.uint8)
+                                    show_im = out_image[0].transpose(1, 2, 0).astype(np.uint8)
                                     plt.imshow(show_im);
-                                    io.imsave('EXAMPLAR2.jpg',show_im)
+                                    io.imsave('EXAMPLAR2.jpg', show_im)
                                     # plt.savefig('EXAMPLAR1.jpg')
                                     plt.show()
-                                if not torch.is_tensor(self.history_reference_image_tensor[selected_reference_label]) or NOT_ENOUGH_REFERENCES:
-                                    if not torch.is_tensor(self.history_reference_image_tensor[selected_reference_label]):
-                                        output_to_feed_to_backbone = self.reference_image_tensor_make_sure_same_dataset[selected_reference_ID]
-                                        self.history_reference_image_tensor[selected_reference_label]=output_to_feed_to_backbone
+                                if not torch.is_tensor(self.history_reference_image_tensor[
+                                                           selected_reference_label]) or NOT_ENOUGH_REFERENCES:
+                                    if not torch.is_tensor(
+                                            self.history_reference_image_tensor[selected_reference_label]):
+                                        output_to_feed_to_backbone = self.reference_image_tensor_make_sure_same_dataset[
+                                            selected_reference_ID]
+                                        self.history_reference_image_tensor[
+                                            selected_reference_label] = output_to_feed_to_backbone
                                     else:
-                                        self.history_reference_image_tensor[selected_reference_label] =torch.cat(
-                                            (self.history_reference_image_tensor[selected_reference_label],self.reference_image_tensor_make_sure_same_dataset[selected_reference_ID].cpu()),dim=0)
-                                        output_to_feed_to_backbone = self.history_reference_image_tensor[selected_reference_label].cuda()
+                                        self.history_reference_image_tensor[selected_reference_label] = torch.cat(
+                                            (self.history_reference_image_tensor[selected_reference_label],
+                                             self.reference_image_tensor_make_sure_same_dataset[
+                                                 selected_reference_ID].cpu()), dim=0)
+                                        output_to_feed_to_backbone = self.history_reference_image_tensor[
+                                            selected_reference_label].cuda()
                                 else:
-                                    output_to_feed_to_backbone = self.history_reference_image_tensor[selected_reference_label].cuda()
+                                    output_to_feed_to_backbone = self.history_reference_image_tensor[
+                                        selected_reference_label].cuda()
                             except:
-                                OUTPUT_DONE=False
+                                OUTPUT_DONE = False
                                 for i in range(len(self.history_reference_image_tensor)):
                                     if torch.is_tensor(self.history_reference_image_tensor[i]):
                                         output_to_feed_to_backbone = self.history_reference_image_tensor[i].cuda()
-                                        OUTPUT_DONE=True
+                                        OUTPUT_DONE = True
                                         break
                                 if not OUTPUT_DONE:
-                                    output_to_feed_to_backbone=copy.deepcopy(images.tensors)
+                                    output_to_feed_to_backbone = copy.deepcopy(images.tensors)
                                 # print('using history reference!!!!!!!!!!!!!')
                             if self.cfg.IMPROMPT.save_in_cpu:
                                 for i in range(len(self.history_reference_image_tensor)):
                                     if torch.is_tensor(self.history_reference_image_tensor[i]):
-                                        self.history_reference_image_tensor[i] = self.history_reference_image_tensor[i].cpu()
-                        else:
-                            if not self.history_reference_image_tensor:#wuyongjian: empty list will function as False.So we are making sure it is not empty.
-                                self.history_reference_image_tensor=self.reference_image_tensor_make_sure_same_dataset
+                                        self.history_reference_image_tensor[i] = self.history_reference_image_tensor[
+                                            i].cpu()
+                        elif not use_trainset_support_cache:
+                            if not self.history_reference_image_tensor:  # wuyongjian: empty list will function as False.So we are making sure it is not empty.
+                                self.history_reference_image_tensor = self.reference_image_tensor_make_sure_same_dataset
                             self.reference_image_tensor_make_sure_same_dataset = []
                             import copy
                             imprompt = copy.deepcopy(images)
@@ -983,7 +1435,7 @@ class GeneralizedVLRCNN(nn.Module):
                             bbs = reference_map[0].bbox
                             self.reference_length_make_sure_same_dataset = bbs.shape[0]
                             for box_id in range(bbs.shape[0]):
-                                mask_of_reference=np.zeros((images.tensors[0].shape[-2],images.tensors[0].shape[-1]))
+                                mask_of_reference = np.zeros((images.tensors[0].shape[-2], images.tensors[0].shape[-1]))
                                 THIS_BOX = bbs[box_id, :]
                                 x1, y1, x2, y2 = THIS_BOX.cpu()
                                 mask_of_reference[int(np.round(y1)):int(np.round(y2)),
@@ -992,39 +1444,44 @@ class GeneralizedVLRCNN(nn.Module):
                                     img_preprocess((None, [imprompt.tensors[0, :, :, :]], [mask_of_reference]), blur=3,
                                                    bg_fac=0.1).numpy()[0]]
                                 out_tensor = torch.from_numpy(out_reference_image[0])  # .permute(1,2,0).numpy()
-                                self.reference_image_tensor_make_sure_same_dataset.append(out_tensor.unsqueeze(0).cuda().type(
-                                    torch.float32))  # caution:it is required to make sure data type
+                                self.reference_image_tensor_make_sure_same_dataset.append(
+                                    out_tensor.unsqueeze(0).cuda().type(
+                                        torch.float32))  # caution:it is required to make sure data type
                             try:
-                                selected_reference_ID=random.randint(0, self.reference_length_make_sure_same_dataset - 1)
-                                output_to_feed_to_backbone = self.reference_image_tensor_make_sure_same_dataset[selected_reference_ID]
+                                selected_reference_ID = random.randint(0,
+                                                                       self.reference_length_make_sure_same_dataset - 1)
+                                output_to_feed_to_backbone = self.reference_image_tensor_make_sure_same_dataset[
+                                    selected_reference_ID]
                             except:
-                                output_to_feed_to_backbone = self.history_reference_image_tensor[0]
+                                    output_to_feed_to_backbone = self.history_reference_image_tensor[0]
                                 # print('using history reference!!!!!!!!!!!!!')
                         ##################################################prepare imprompt (tensor format) as output_to_feed_to_backbone,end
-                    if self.cfg.IMPROMPT.shot_num==1 or self.training:
+                    if not use_trainset_support_cache and (self.cfg.IMPROMPT.shot_num == 1 or self.training):
                         reference_embeding = self.backbone(output_to_feed_to_backbone)
-                    else:
-                        reference_embeding=[]
+                    elif not use_trainset_support_cache:
+                        reference_embeding = []
                         for shot_i in range(output_to_feed_to_backbone.shape[0]):
-                            output_to_feed_to_backbone_shoti=output_to_feed_to_backbone[shot_i:shot_i+1,:,:,:]
+                            output_to_feed_to_backbone_shoti = output_to_feed_to_backbone[shot_i:shot_i + 1, :, :, :]
                             reference_embeding.append(self.backbone(output_to_feed_to_backbone_shoti))
-                elif self.cfg.IMPROMPT.input_way=='real_gt' :#and self.training:
+                elif self.cfg.IMPROMPT.input_way == 'real_gt':  # and self.training:
                     from torchvision import transforms
                     import copy
                     imprompt = copy.deepcopy(images)
                     if targets is not None:
-                        box_label=targets[0].bbox[0,:]
+                        box_label = targets[0].bbox[0, :]
+
                         def tensor2int(x):
-                            floatx=x.item()
-                            if floatx-int(floatx)>0.5:
-                                return int(floatx)+1
+                            floatx = x.item()
+                            if floatx - int(floatx) > 0.5:
+                                return int(floatx) + 1
                             else:
                                 return int(floatx)
-                        x1=tensor2int(box_label[0])
-                        y1 = max(tensor2int(box_label[1]),1)
+
+                        x1 = tensor2int(box_label[0])
+                        y1 = max(tensor2int(box_label[1]), 1)
                         x2 = tensor2int(box_label[2])
-                        y2 = max(tensor2int(box_label[3]),1)
-                        impromptcrop = imprompt.tensors[0,:,y1:y2, x1:x2]
+                        y2 = max(tensor2int(box_label[3]), 1)
+                        impromptcrop = imprompt.tensors[0, :, y1:y2, x1:x2]
                         # Define transformations
                         transform = transforms.Compose([
                             transforms.Resize((800, 800)),
@@ -1034,14 +1491,15 @@ class GeneralizedVLRCNN(nn.Module):
                         # imprompt.tensors = resized_tensor
                         self.reference_image_tensor = resized_tensor.unsqueeze(dim=0).cuda()
                         reference_map_tensor = self.reference_image_tensor
-                    else:#in test phrase, there is no _targets_ , so use the last gtbox (of a train im) to apply to this test im
+                    else:  # in test phrase, there is no _targets_ , so use the last gtbox (of a train im) to apply to this test im
                         reference_map_tensor = self.reference_image_tensor
                     reference_embeding = self.backbone(reference_map_tensor)
                 if self.cfg.IMPROMPT.map_module == 'mlp':
-                    visual_embeding_flatten=[]
+                    visual_embeding_flatten = []
                     for ii, feat_per_level in enumerate(reference_embeding[-1:]):
                         # size_per_level.append([h, w])
-                        feat_per_level=self.adaptivepool_of_stages[ii](feat_per_level)#wuyongjian: make sure it become 7x7
+                        feat_per_level = self.adaptivepool_of_stages[ii](
+                            feat_per_level)  # wuyongjian: make sure it become 7x7
                         bs, c, h, w = feat_per_level.shape
                         feat = permute_and_flatten(feat_per_level, bs, 1, c, h, w)
                         visual_embeding_flatten.append(feat)
@@ -1049,47 +1507,125 @@ class GeneralizedVLRCNN(nn.Module):
                 # visual_embeding_flatten = visual_embeding_flatten.permute(0, 2, 1)
 
                 #######################################################embed_768_to_lang start
-                if self.cfg.IMPROMPT.gvl==-1:
-                    if self.cfg.IMPROMPT.embed_768_to_lang>=0:
-                        if self.cfg.IMPROMPT.map_module == 'mlp':
-                            visual_embeding_fcto768=self.fcto768(visual_embeding_flatten.contiguous().view(-1,49*256))
-                        elif self.cfg.IMPROMPT.map_module == 'conv':
-                            if self.cfg.IMPROMPT.shot_num==1 or self.training:
-                                visual_embeding_fcto768 = self.fcto768(reference_embeding)
+                if self.cfg.IMPROMPT.gvl == -1:
+                    if self.cfg.IMPROMPT.embed_768_to_lang >= 0:
+                        if self.cfg.IMPROMPT.embed_via_dyhead == 0:
+                            positive_map_B = deepcopy(positive_map)
+                            if use_trainset_support_cache and support_class_embeddings is not None:
+                                for class_label in sorted(support_class_embeddings.keys()):
+                                    visual_embeding_fcto768 = support_class_embeddings[class_label]
+                                    support_reference_map = self._build_dummy_reference_map(class_label)
+                                    positive_map_B, language_dict_features[
+                                        'embedded'] = self.embed_some_768_to_lang_embedding_right_positions(
+                                        visual_embeding_fcto768, support_reference_map, positive_map_B,
+                                        language_dict_features['embedded'], 1,
+                                        self.cfg.IMPROMPT.shot_fusion, self.cfg.IMPROMPT.stage_num,
+                                        self.cfg.IMPROMPT.stage_fusion)
+                                    positive_map, language_dict_features[
+                                        'hidden'] = self.embed_some_768_to_lang_embedding_right_positions(
+                                        visual_embeding_fcto768, support_reference_map, positive_map,
+                                        language_dict_features['hidden'], 1,
+                                        self.cfg.IMPROMPT.shot_fusion, self.cfg.IMPROMPT.stage_num,
+                                        self.cfg.IMPROMPT.stage_fusion)
                             else:
-                                visual_embeding_fcto768=[]
-                                for shot_i in range(len(reference_embeding)):
-                                    visual_embeding_fcto768.append(self.fcto768(reference_embeding[shot_i]))
-                        if self.cfg.IMPROMPT.embed_via_dyhead==0:
-                            positive_map_B=deepcopy(positive_map)
-                            positive_map_B,language_dict_features['embedded']=self.embed_some_768_to_lang_embedding_right_positions(visual_embeding_fcto768,reference_map,positive_map_B,language_dict_features['embedded'],self.cfg.IMPROMPT.shot_num,self.cfg.IMPROMPT.shot_fusion,self.cfg.IMPROMPT.stage_num,self.cfg.IMPROMPT.stage_fusion)
-                            positive_map,language_dict_features['hidden'] = self.embed_some_768_to_lang_embedding_right_positions(visual_embeding_fcto768,reference_map,positive_map,language_dict_features['hidden'],self.cfg.IMPROMPT.shot_num,self.cfg.IMPROMPT.shot_fusion,self.cfg.IMPROMPT.stage_num,self.cfg.IMPROMPT.stage_fusion)
+                                if self.cfg.IMPROMPT.map_module == 'mlp':
+                                    visual_embeding_fcto768 = self.fcto768(
+                                        visual_embeding_flatten.contiguous().view(-1, 49 * 256))[0, :]
+                                elif self.cfg.IMPROMPT.map_module == 'conv':
+                                    if self.cfg.IMPROMPT.shot_num == 1 or self.training:
+                                        visual_embeding_fcto768 = self.fcto768(reference_embeding)
+                                    else:
+                                        visual_embeding_fcto768 = []
+                                        for shot_i in range(len(reference_embeding)):
+                                            visual_embeding_fcto768.append(self.fcto768(reference_embeding[shot_i]))
+                                positive_map_B, language_dict_features[
+                                    'embedded'] = self.embed_some_768_to_lang_embedding_right_positions(
+                                    visual_embeding_fcto768, reference_map, positive_map_B,
+                                    language_dict_features['embedded'], self.cfg.IMPROMPT.shot_num,
+                                    self.cfg.IMPROMPT.shot_fusion, self.cfg.IMPROMPT.stage_num,
+                                    self.cfg.IMPROMPT.stage_fusion)
+                                positive_map, language_dict_features[
+                                    'hidden'] = self.embed_some_768_to_lang_embedding_right_positions(
+                                    visual_embeding_fcto768, reference_map, positive_map, language_dict_features['hidden'],
+                                    self.cfg.IMPROMPT.shot_num, self.cfg.IMPROMPT.shot_fusion, self.cfg.IMPROMPT.stage_num,
+                                    self.cfg.IMPROMPT.stage_fusion)
                             # language_dict_features['embedded'][:,self.cfg.IMPROMPT.embed_768_to_lang+1,:]=visual_embeding_fcto768
                             # language_dict_features['hidden'][:, self.cfg.IMPROMPT.embed_768_to_lang+1, :] = visual_embeding_fcto768
                 # visual_embeding_flatten = visual_embeding_flatten.permute(0, 2, 1)
-                reference_feature=language_dict_features
+                reference_feature = language_dict_features
                 # reference_feature['hidden']=visual_embeding_flatten
                 # reference_feature['embedded'] = visual_embeding_flatten
                 #######################################################embed_768_to_lang end
 
                 proposals, proposal_losses, fused_visual_features = self.rpn(images, visual_features, targets,
                                                                              language_dict_features, positive_map,
-                                                                             captions, swint_feature_c4,reference_feature)
+                                                                             captions, swint_feature_c4,
+                                                                             reference_feature)
             else:
                 proposals, proposal_losses, fused_visual_features = self.rpn(images, visual_features, targets,
-                                                                         language_dict_features, positive_map,
-                                                                         captions, swint_feature_c4)
+                                                                             language_dict_features, positive_map,
+                                                                             captions, swint_feature_c4)
+        if self.cfg.use_skipt:
+            language_dict_features, visual_features, targets = select_classes(language_dict_features, visual_features,
+                                                                              targets)
+
+            def select_classes(self, image_features, tokenized_texts, text_features, labels):
+                try:
+                    num_tops = math.ceil(self.top_ratio * self.num_classes) \
+                        if self.top_ratio <= 1.0 else math.ceil(min(self.top_ratio, self.num_classes))
+                    num_tops = min(num_tops, self.max_top)
+
+                    if self.top_ratio == 1.0 or num_tops == self.num_classes:
+                        return tokenized_texts, text_features, labels
+
+                    image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+                    class_prototypes = self.class_prototypes
+                    # (B, D) @ (D, C) -> (B, C)
+                    similarity = image_features @ class_prototypes.t()
+                    # make sure similarity of label is largest
+                    similarity[torch.arange(similarity.shape[0]), labels] = 1e4
+                    max_similarity, _ = similarity.max(dim=0)
+                    _, inds = max_similarity.sort(descending=True)
+
+                    if self.reserve_mask is None:
+                        x = torch.linspace(0.0, 5.0, steps=self.num_classes - num_tops)
+
+                        assert self.cfg.TRAINER.SKIP.LAMBDA > 0
+                        pdf = expon.pdf(x, scale=self.cfg.TRAINER.SKIP.LAMBDA)
+                        pdf = (pdf - pdf.min()) / (pdf.max() - pdf.min())
+                        reserve_ratios = [1.0] * num_tops + pdf.tolist()
+                        reserve_ratios = torch.tensor(reserve_ratios).to(max_similarity.device)
+                        self.reserve_mask = torch.rand_like(max_similarity) < reserve_ratios
+
+                    inds, _ = inds[self.reserve_mask].sort()
+                except:
+                    inds = inds[:-1]
+
+                # select text features
+                # (C, L) -> (K', L)
+                tokenized_texts = tokenized_texts[inds]
+                # (L, C, D) -> (L, K', D)
+                text_features = text_features[:, inds]
+
+                # select labels
+                # (B, ) -> (B, C) -> (B, K') -> (B, )
+                labels = F.one_hot(labels, self.num_classes)
+                labels = labels[:, inds].argmax(dim=1)
+                return tokenized_texts, text_features, labels
         #########################################################################################################START
-        if (self.cfg.IMPROMPT.gvl==10 or self.cfg.plot_tsne) and not self.training:#wuyongjian:here we apply _proposals_ to get bboxes and refine the prediction
+        if (
+                self.cfg.IMPROMPT.gvl == 10 or self.cfg.plot_tsne) and not self.training:  # wuyongjian:here we apply _proposals_ to get bboxes and refine the prediction
             COMBINE_Text_Feature_into_BF = False
-            SAVE_FEATURES=True
-            langdict_sim=cos_similarity(language_dict_features['embedded'][0,:40,:])
-            langdict_simh = cos_similarity(language_dict_features['hidden'][0,:,:])
-            sim_2lang=cos_similarity2(language_dict_features['embedded'][0,:40,:],language_dict_features['hidden'][0,:40,:])
+            SAVE_FEATURES = True
+            langdict_sim = cos_similarity(language_dict_features['embedded'][0, :40, :])
+            langdict_simh = cos_similarity(language_dict_features['hidden'][0, :, :])
+            sim_2lang = cos_similarity2(language_dict_features['embedded'][0, :40, :],
+                                        language_dict_features['hidden'][0, :40, :])
             # fused_visual_features = visual_features
-            SIM_THRE=0.9
-            boxes=proposals
-            proposals[0].feat=fused_visual_features
+            SIM_THRE = 0.9
+            boxes = proposals
+            proposals[0].feat = fused_visual_features
+
             def get_box_feature_i_from_visual_feature(boxes, i, fused_visual_features):
                 the_first_bbox_loc = boxes[0].extra_fields['loc'][i]
                 the_first_bbox_stage = boxes[0].extra_fields['stage'][i]
@@ -1098,7 +1634,8 @@ class GeneralizedVLRCNN(nn.Module):
                 the_first_bbox_feature = the_first_bbox_stagefeature[:, :, int(the_first_bbox_loc) // int(stage_size_h),
                                          int(the_first_bbox_loc) % int(stage_size_h)]
                 return the_first_bbox_feature
-            def refine_boxes(boxes0,THRE=0.5):
+
+            def refine_boxes(boxes0, THRE=0.5):
                 boxes = boxes0.copy()
                 boxes_len = len(boxes[0].extra_fields['loc'])
                 THE_LAST_LOC = -1
@@ -1113,35 +1650,39 @@ class GeneralizedVLRCNN(nn.Module):
                             keep.pop(-1)
                             keep.append(i)
                 for id in keep:
-                    if boxes[0].extra_fields['scores'][id]<THRE:#!!!wuyongjian:caution, here we exclude low score bb
+                    if boxes[0].extra_fields['scores'][
+                        id] < THRE:  # !!!wuyongjian:caution, here we exclude low score bb
                         keep.remove(id)
                 boxes[0] = boxes[0][keep]
                 return boxes
-            rboxes = boxes#refine_boxes(boxes)
+
+            rboxes = boxes  # refine_boxes(boxes)
             rboxes_len = len(rboxes[0].extra_fields['loc'])
             b_features = torch.zeros((rboxes_len, 256))
             for i in range(rboxes_len):
                 b_features[i, :] = get_box_feature_i_from_visual_feature(rboxes, i, fused_visual_features)
-            all_text_features=fused_visual_features[-1].cpu().numpy()
+            all_text_features = fused_visual_features[-1].cpu().numpy()
             pred_classes = rboxes[0].extra_fields['labels'].cpu().numpy()
-            unique_pred_classes=np.unique(pred_classes)
-            def find_class_for_site(dicts,site_id):
+            unique_pred_classes = np.unique(pred_classes)
+
+            def find_class_for_site(dicts, site_id):
                 for class_id, sites in dicts.items():
                     if site_id in sites:
                         return class_id
                 return None
-            t_featrues=np.zeros((100,256))
-            t_labels=np.zeros((100,))
-            t_head=0
+
+            t_featrues = np.zeros((100, 256))
+            t_labels = np.zeros((100,))
+            t_head = 0
             data = b_features.detach().cpu().numpy()
             label = rboxes[0].extra_fields['labels'].cpu().numpy()
             for clas in unique_pred_classes:
                 for insert_place in positive_map[clas]:
-                    t_featrues[t_head]=all_text_features[0,insert_place,:]
-                    t_labels[t_head]=-clas
-                    t_head+=1
+                    t_featrues[t_head] = all_text_features[0, insert_place, :]
+                    t_labels[t_head] = -clas
+                    t_head += 1
             if COMBINE_Text_Feature_into_BF:
-                data=np.concatenate((data,t_featrues[:t_head]),axis=0)
+                data = np.concatenate((data, t_featrues[:t_head]), axis=0)
                 label = np.concatenate((label, t_labels[:t_head]), axis=0)
             import numpy
             target = 0
@@ -1155,10 +1696,10 @@ class GeneralizedVLRCNN(nn.Module):
             # if example_box_feature is not None:
             #     b_features[0,:]=torch.tensor(example_box_feature)
             b_similary = torch.matmul(b_features, b_features.transpose(-1, -2)).numpy()
-            b_similary_to_range01=b_similary.copy()
+            b_similary_to_range01 = b_similary.copy()
             for i in range(b_similary.shape[0]):
                 for j in range(b_similary.shape[1]):
-                    b_similary_to_range01[i,j]/=numpy.sqrt(b_similary[i,i])
+                    b_similary_to_range01[i, j] /= numpy.sqrt(b_similary[i, i])
                     b_similary_to_range01[i, j] /= numpy.sqrt(b_similary[j, j])
             # b_similary_to_range01 = (b_similary - numpy.min(b_similary)) / (
             #             numpy.max(b_similary) - numpy.min(b_similary))
@@ -1166,7 +1707,8 @@ class GeneralizedVLRCNN(nn.Module):
                 import matplotlib.pyplot as plt
                 from sklearn.manifold import TSNE
                 from time import time
-                CLASS_COLORS=get_distinct_colors(len(positive_map)+1)
+                CLASS_COLORS = get_distinct_colors(len(positive_map) + 1)
+
                 def plot_embedding(data, label, title):
                     x_min, x_max = np.min(data, 0), np.max(data, 0)
                     data = (data - x_min) / (x_max - x_min)
@@ -1181,70 +1723,72 @@ class GeneralizedVLRCNN(nn.Module):
                     plt.yticks([])
                     plt.title(title)
                     # plt.show()
-                    plt.savefig(self.cfg.OUTPUT_DIR+'/tsne.jpg')
+                    plt.savefig(self.cfg.OUTPUT_DIR + '/tsne.jpg')
                     return fig
 
                 print('Computing t-SNE embedding')
                 tsne = TSNE(n_components=2, init='pca', random_state=0)
                 t0 = time()
-                try:#self.DATA=None;self.LABEL=None;
+                try:  # self.DATA=None;self.LABEL=None;
                     if self.DATA is None:
-                        self.DATA=data
+                        self.DATA = data
                     else:
                         self.DATA = np.concatenate((self.DATA, data), axis=0)
                 except:
-                    self.DATA=data
+                    self.DATA = data
                 try:
                     if self.LABEL is None:
-                        self.LABEL=label
+                        self.LABEL = label
                     else:
                         self.LABEL = np.concatenate((self.LABEL, label), axis=0)
                 except:
-                    self.LABEL=label
+                    self.LABEL = label
                 # result = tsne.fit_transform(self.DATA)
                 # fig = plot_embedding(result, self.LABEL,
                 #                      't-SNE embedding of the digits (time %.2fs)'
                 #                      % (time() - t0))
                 np.savez('consep_feature_base.npz', self.DATA, self.LABEL)
                 # np.savez(self.cfg.OUTPUT_DIR+'/CCRCCfeature.npz',self.DATA,self.LABEL)
-            VISUAL_SIM=False
+            VISUAL_SIM = False
             if VISUAL_SIM:
-                target=0
+                target = 0
                 import matplotlib.pyplot as plt
-                plt.imshow(images.tensors[0].permute(1, 2, 0).cpu()[:,:,(2,1,0)]);
+                plt.imshow(images.tensors[0].permute(1, 2, 0).cpu()[:, :, (2, 1, 0)]);
                 bb = rboxes[0].bbox
-                pred_classes=rboxes[0].extra_fields['labels'].cpu()
+                pred_classes = rboxes[0].extra_fields['labels'].cpu()
                 for i in range(bb.shape[0])[:]:
                     bb2plot = bb[i, :]
                     x1, y1, x2, y2 = bb2plot.cpu()
-                    if i!=target:
-                        COLOR=[0, 1-b_similary_to_range01[target,i],b_similary_to_range01[target,i]]
+                    if i != target:
+                        COLOR = [0, 1 - b_similary_to_range01[target, i], b_similary_to_range01[target, i]]
                         # COLOR = [2 - int(pred_classes[i]), int(pred_classes[i])-1,0]
                     else:
-                        COLOR=[1,1,1]
-                    if b_similary_to_range01[target, i]>SIM_THRE:
-                        plt.text(x1, y1, '{}_{:.2f}_C{}'.format(i,b_similary_to_range01[target, i],pred_classes[i]))
-                        linestyle='-'
+                        COLOR = [1, 1, 1]
+                    if b_similary_to_range01[target, i] > SIM_THRE:
+                        plt.text(x1, y1, '{}_{:.2f}_C{}'.format(i, b_similary_to_range01[target, i], pred_classes[i]))
+                        linestyle = '-'
                     else:
-                        linestyle=':'
+                        linestyle = ':'
                     plt.gca().add_patch(
                         plt.Rectangle(xy=(x1, y1), width=(x2 - x1), height=(y2 - y1), edgecolor=COLOR, fill=False,
-                                      linewidth=1,linestyle=linestyle))
+                                      linewidth=1, linestyle=linestyle))
                 plt.show()
                 plt.close()
                 from sklearn.manifold import TSNE
                 tsne = TSNE(n_components=2, init='pca', random_state=0)
                 resultx = tsne.fit_transform(b_features)
+
                 def plot_scatter(data, label=None, title=None, max_class_points=-1, centre_class=None, Board=0.15,
                                  box_subBoard=-0.15, O_A_B_point=[5, 9, 10, 11, 13, 14, 15, 16], title_classname=True):
                     x_min, x_max = np.min(data, 0), np.max(data, 0)
                     data = (data - x_min) / (x_max - x_min)
                     for i in range(data.shape[0]):
                         if i < 60:
-                            plt.text(data[i, 0], data[i, 1], str(int(i)),c='g')
+                            plt.text(data[i, 0], data[i, 1], str(int(i)), c='g')
                     plt.show()
+
                 plot_scatter(resultx)
-                    # plt.scatter(data[i, 0], data[i, 1], )
+                # plt.scatter(data[i, 0], data[i, 1], )
                 # ref49 = reference_embeding[4].view((256, 49)).permute(1, 0).cpu()
                 # ref10000 = reference_embeding[0].view((256,10000)).permute(1, 0).cpu()
                 # wantsim = cos_similarity2(b_features, ref49)
@@ -1283,6 +1827,65 @@ class GeneralizedVLRCNN(nn.Module):
             losses = {}
             losses.update(detector_losses)
             losses.update(proposal_losses)
+            if self.cfg.use_dept:
+                def _forward_logits_similarity(self, text_feats, img_feats):
+                    # normalize and calcute cosine similarity
+                    text_feats = text_feats / text_feats.norm(dim=-1, keepdim=True)
+                    img_feats = img_feats / img_feats.norm(dim=-1, keepdim=True)
+                    logit_scale = self.logit_scale.exp()
+                    logits = logit_scale * img_feats @ text_feats.t()
+                    return logits
+
+                def _forward_logits_linear_probe(self, text_feats, img_feats, labels):
+                    # cwT module
+                    if self.film_cfg.LINEAR_PROBE:
+                        text_feats = self.film_lp_text(text_feats)
+                        img_feats = self.film_lp_img(img_feats)
+
+                    # while new head is similarity head, use similarity forward function
+                    if self.lp_cfg.TYPE == 'similarity':
+                        return self._forward_logits_similarity(text_feats, img_feats), labels
+
+                    if labels is None:
+                        # while inference, forward image features only
+                        all_feats = img_feats
+                        all_labels = labels
+                    else:
+                        # while training, image features and text features will be concated to train classifier
+                        text_feats = text_feats[labels]
+                        all_feats = torch.cat([text_feats, img_feats])
+                        all_labels = torch.cat([labels, labels])
+
+                    all_logits = self.linear_probe_proj(all_feats)
+                    return all_logits, all_labels
+
+                def _loss(self, logits, labels, logits_lp, labels_lp):
+                    # calculate similarity loss and linear loss
+                    loss_cls = F.cross_entropy(logits, labels)
+                    loss_cls_lp = F.cross_entropy(logits_lp, labels_lp)
+
+                    lp_weight = self.lp_cfg.WEIGHT
+                    loss = (1 - lp_weight) * loss_cls + lp_weight * loss_cls_lp
+                    return loss
+
+                """ forward function for base classes """
+                text_feats, img_feats = language_dict_features, visual_features
+
+                # forward similartiy and linear logits
+                logits = self._forward_logits_similarity(text_feats, img_feats)
+                logits_lp, labels_lp = self._forward_logits_linear_probe(text_feats, img_feats, labels)
+
+                if self.training:
+                    # while training, return loss of both logits
+                    return self._loss(logits, labels, logits_lp, labels_lp)
+
+                if not self.lp_cfg.TEST_TIME_FUSION:
+                    return logits_lp
+
+                # while inference, fusion both logits and return
+                lp_weight = self.lp_cfg.WEIGHT
+                logits = (1 - lp_weight) * logits + lp_weight * logits_lp
+                return logits
             return losses
 
         return result

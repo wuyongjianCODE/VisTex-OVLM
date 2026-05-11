@@ -1,7 +1,6 @@
-######GLIP-T
 MODEL:
   META_ARCHITECTURE: "GeneralizedVLRCNN"
-  WEIGHT: "glip_tiny_model_o365_goldg_cc_sbu.pth" #"swin_tiny_patch4_window7_224.pth"
+  WEIGHT: "" #"swin_tiny_patch4_window7_224.pth"
   RPN_ONLY: True
   RPN_ARCHITECTURE: "VLDYHEAD"
 
@@ -9,8 +8,7 @@ MODEL:
     CONV_BODY: "SWINT-FPN-RETINANET"
     OUT_CHANNELS: 256
     FREEZE_CONV_BODY_AT: -1
-  SWINT:
-    EMBED_DIM: 96
+
   LANGUAGE_BACKBONE:
     FREEZE: False
     MODEL_TYPE: "bert-base-uncased" # "roberta-base", "clip"

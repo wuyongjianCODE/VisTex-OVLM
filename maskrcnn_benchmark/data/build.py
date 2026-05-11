@@ -288,11 +288,6 @@ def make_data_loader(cfg, is_train=True, is_distributed=False, num_replicas=None
 
     DatasetCatalog = paths_catalog.DatasetCatalog
     if len(cfg.DATASETS.REGISTER) > 0:
-########jy edited to TRAIN!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-        # new_dataset='train'
-        # attrs = dict(cfg.DATASETS.REGISTER[new_dataset])
-        # new_dataset = new_dataset + cfg.DATASETS.TEST_DATASETNAME_SUFFIX
-        # DatasetCatalog.set(new_dataset, attrs)
         for new_dataset in cfg.DATASETS.REGISTER:
             # img_dir = cfg.DATASETS.REGISTER[new_dataset]["img_dir"]
             # if "ann_file" in cfg.DATASETS.REGISTER[new_dataset]:
@@ -304,7 +299,6 @@ def make_data_loader(cfg, is_train=True, is_distributed=False, num_replicas=None
                 new_dataset = new_dataset + cfg.DATASETS.TRAIN_DATASETNAME_SUFFIX
             else:
                 new_dataset = new_dataset + cfg.DATASETS.TEST_DATASETNAME_SUFFIX
-                
             DatasetCatalog.set(new_dataset, attrs)
 
 

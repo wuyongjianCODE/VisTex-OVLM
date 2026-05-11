@@ -96,9 +96,6 @@ def main():
 
     parser.add_argument("--task_config", default=None)
 
-    parser.add_argument("--prompt", default=None)
-    parser.add_argument("--imgdir", default=None)
-
     args = parser.parse_args()
 
     num_gpus = int(os.environ["WORLD_SIZE"]) if "WORLD_SIZE" in os.environ else 1
@@ -177,8 +174,6 @@ def main():
                         model,
                         data_loader_val,
                         dataset_name=dataset_name,
-                        # img_output = args.imgdir,
-                        prompt = args.prompt,
                         iou_types=iou_types,
                         box_only=cfg_.MODEL.RPN_ONLY and (cfg_.MODEL.RPN_ARCHITECTURE == "RPN" or cfg_.DATASETS.CLASS_AGNOSTIC),
                         device=cfg_.MODEL.DEVICE,
@@ -212,8 +207,6 @@ def main():
                     model,
                     data_loader_val,
                     dataset_name=dataset_name,
-                    # img_output = args.imgdir,
-                    # prompt = args.prompt,
                     iou_types=iou_types,
                     box_only=cfg.MODEL.RPN_ONLY and (cfg.MODEL.RPN_ARCHITECTURE == "RPN" or cfg.DATASETS.CLASS_AGNOSTIC),
                     device=cfg.MODEL.DEVICE,

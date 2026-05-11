@@ -437,17 +437,14 @@ def inference(
         all_positive_map_label_to_token = [None]
     else:
         assert(0)
-    all_queries[0]='oval black cell . elliptical red cell. round red cell. round red nucleus. round purple cell. round purple nucleus. \
-round black cell. round black nucleus. round deep purple cell. round deep purple nucleus. \
- elliptical red nucleus. elliptical purple cell. elliptical purple nucleus. \
-elliptical black cell. elliptical black nucleus. elliptical deep purple cell. elliptical deep purple nucleus.\
-oval red cell. oval red nucleus. oval purple cell. oval purple nucleus. \
- oval black nucleus. oval deep purple cell. oval deep purple nucleus.'+all_queries[0]
-    # all_queries[0]='oval red cell.  oval red nucleus. round red cell.  round red nucleus. \
-    #     oval purple cell.  oval purple nucleus. round purple cell.  round purple nucleus. \
-    #     oval black cell.  oval black nucleus. round black cell.  round black nucleus. \
-    #     oval deep purple cell.  oval deep purple nucleus. round deep purple cell.  round deep purple nucleus. \
-    #     '+all_queries[0]
+    # all_queries[0]='round purple cell. round purple nucleus. round deep purple cell. \
+    #     round black cell.  oval purple cell. oval purple nucleus.\
+    #     round black nucleus.'+all_queries[0]
+    all_queries[0]='oval red cell.  oval red nucleus. round red cell.  round red nucleus. \
+        oval purple cell.  oval purple nucleus. round purple cell.  round purple nucleus. \
+        oval black cell.  oval black nucleus. round black cell.  round black nucleus. \
+        oval deep purple cell.  oval deep purple nucleus. round deep purple cell.  round deep purple nucleus. \
+        '+all_queries[0]
     #oval red cell. elliptical red cell.
     # 'round purple nucleus . purple cell . black dots . oval purple cell . round purple cell . deep purple cell . \
     #                 black circles .  \

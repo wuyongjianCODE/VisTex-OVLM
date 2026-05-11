@@ -16,7 +16,7 @@ from ..utils.comm import synchronize
 import pdb
 from maskrcnn_benchmark.data.datasets.evaluation.flickr.flickr_eval import FlickrEvaluator
 from maskrcnn_benchmark.structures.bounding_box import BoxList
-# from maskrcnn_benchmark.engine.predictor_glip_wuap import GLIPDemo
+from maskrcnn_benchmark.engine.predictor_glip_wuap import GLIPDemo
 import matplotlib.pyplot as plt
 import PIL.Image as Image
 import numpy as np
@@ -526,6 +526,19 @@ def inference(
                         assert(len(positive_map_eval) == 1) # Let's just use one image per batch
                         positive_map_eval = positive_map_eval[0]
                         positive_map_label_to_token = create_positive_map_label_to_token_from_positive_map(positive_map_eval, plus=plus)
+                    if cfg.IMPROMPT.gvl==2:
+                        import matplotlib.pyplot as plt
+                        plt.imshow(images.tensors[0].permute(1, 2, 0).cpu());
+                        bb = targets[0].bbox
+                        for i in range(bb.shape[0])[:]:
+                            bb2plot = bb[i, :]
+                            COLORS = ['w','r', 'orange', 'y', 'g', 'light green', 'b', 'purple']
+                            x1, y1, x2, y2 = bb2plot.cpu()
+                            this_cls=targets[0].extra_fields['labels'][i]
+                            plt.gca().add_patch(
+                                plt.Rectangle(xy=(x1, y1), width=(x2 - x1), height=(y2 - y1), edgecolor=COLORS[this_cls],
+                                              fill=False,linewidth=1,))
+                        plt.show()
                     output = model(images, captions=captions, positive_map=positive_map_label_to_token)
                     output = [o.to(cpu_device) for o in output]
 
@@ -547,8 +560,6 @@ def inference(
                         mdetr_style_output.append((targets[0]["image_id"].item(), {"scores": scores, "labels": labels, "boxes": boxes}))
                     else:
                         all_output.append(output)
-
-        visualizer = None
         if visualizer is not None:
             visualizer=GLIPDemo(cfg)
             assert(len(all_output) == 1)
@@ -619,8 +630,8 @@ def inference(
                 output[index] = i[0].concate_box_list(i)
 
             results_dict.update({img_id: result for img_id, result in zip(image_ids, output)})
-        # if batchcounter==480:
-        #     break
+        if batchcounter==480:
+            break
 
     if evaluator is not None:
         evaluator.synchronize_between_processes()
@@ -672,4 +683,4 @@ def inference(
     )
     # if dataset.prompt_len>80:
     #     dataset.prompt_len=len(categories)-80
-    return evaluate(dataset=dataset, predictions=predictions, output_folder=output_folder, cfg=cfg,**extra_args)
+    return evaluate(dataset=dataset, predictions=predictions, output_folder=output_folder, **extra_args)

@@ -761,7 +761,7 @@ class VLDyHead(torch.nn.Module):
                     if isinstance(l, nn.Conv2d):
                         torch.nn.init.normal_(l.weight, std=0.01)
                         torch.nn.init.constant_(l.bias, bias_value)
-        
+
         if self.cfg.MODEL.DYHEAD.FUSE_CONFIG.MLM_LOSS:
             if cfg.MODEL.LANGUAGE_BACKBONE.MODEL_TYPE == "clip":
                 lang_cfg = BertConfig.from_pretrained("bert-base-uncased")
@@ -792,10 +792,10 @@ class VLDyHead(torch.nn.Module):
         t_logits = None
         if self.cfg.MODEL.DYHEAD.FUSE_CONFIG.USE_TOKEN_LOSS:
             t_logits = []
-        
+
         if self.cfg.MODEL.DYHEAD.FUSE_CONFIG.USE_FUSED_FEATURES_DOT_PRODUCT:
             embedding = dyhead_tower["lang"]["hidden"]
-        
+
         # MLM loss
         if self.cfg.MODEL.DYHEAD.FUSE_CONFIG.MLM_LOSS:
             mlm_logits = self.mlm_head(embedding)
@@ -825,6 +825,10 @@ class VLDyHead(torch.nn.Module):
             # dot_product_proj_tokens = self.dot_product_projection_text(embedding / 28.0)
 
             dot_product_proj_tokens_bias = torch.matmul(embedding, self.bias_lang) + self.bias0
+            if self.cfg.IMPROMPT.gvl2>0 and not self.training and reference_feature is not None:
+                for feat_id,position in enumerate(reference_feature[-1]):
+                    if reference_feature[feat_id] is not None:
+                        dot_product_proj_tokens[0,position,:]=reference_feature[feat_id]
 
         # shallow contrastive (original feature from image & text encoder)
         shallow_img_emb_feats = None
@@ -981,12 +985,12 @@ class VLDyHeadModule(torch.nn.Module):
             text_masks = language_dict_features["masks"]
         else:
             text_masks = None
-        
+
         if self.cfg.MODEL.DYHEAD.FUSE_CONFIG.ADD_LINEAR_LAYER:
             embedding = self.tunable_linear.weight[:embedding.size(1), :].unsqueeze(0) + embedding
             language_dict_features['embedded'] = embedding
             language_dict_features['hidden'] = self.tunable_linear.weight[:embedding.size(1), :].unsqueeze(0) + language_dict_features['hidden']
-        if self.cfg.IMPROMPT.gvl>0:
+        if self.cfg.IMPROMPT.gvl>0 or self.cfg.IMPROMPT.gvl2>0:
             box_cls, box_regression, centerness, token_logits, \
             proj_tokens, contrastive_logits, dot_product_logits, mlm_logits, shallow_img_emb_feats, fused_visual_features = self.head(
                 features,
@@ -1162,6 +1166,6 @@ class VLDyHeadModule(torch.nn.Module):
                                            box_cls,
                                            token_logits,
                                            dot_product_logits,
-                                           positive_map,
+                                           positive_map,self.cfg
                                            )
         return boxes, {}, fused_visual_features

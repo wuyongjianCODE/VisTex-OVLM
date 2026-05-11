@@ -11,12 +11,12 @@ import pycocotools.mask as mask_util
 import torch
 import torch._six
 
-import maskrcnn_benchmark.utils.mdetr_dist  as dist
+import maskrcnn_benchmark.utils.mdetr_dist as dist
 
 from maskrcnn_benchmark.utils.mdetr_dist import all_gather
 
-
 from .lvis import LVIS
+
 
 def merge(img_ids, eval_imgs):
     all_img_ids = all_gather(img_ids)
@@ -45,6 +45,7 @@ def merge(img_ids, eval_imgs):
 #     * fixed LVISEval constructor to accept empty dt
 #     * Removed logger
 #     * LVIS results supports numpy inputs
+#     * Handle missing neg_category_ids and not_exhaustive_category_ids keys
 #################################################################
 
 
@@ -192,6 +193,11 @@ class LVISEval:
         self.params.img_ids = sorted(self.lvis_gt.get_img_ids())
         self.params.cat_ids = sorted(self.lvis_gt.get_cat_ids())
 
+        # 新增：标记是否有not_exhaustive_category_ids字段
+        self.has_not_exhaustive = False
+        # 新增：标记是否有neg_category_ids字段
+        self.has_neg_category = False
+
     def _to_mask(self, anns, lvis):
         for ann in anns:
             rle = lvis.ann_to_rle(ann)
@@ -223,21 +229,44 @@ class LVISEval:
         # for categories about which we don't have gt information about their
         # presence or absence in an image.
         img_data = self.lvis_gt.load_imgs(ids=self.params.img_ids)
-        # per image map of categories not present in image
-        img_nl = {d["id"]: d["neg_category_ids"] for d in img_data}
+
+        # 检查是否有neg_category_ids和not_exhaustive_category_ids字段
+        self.has_neg_category = False
+        self.has_not_exhaustive = False
+        if img_data and len(img_data) > 0:
+            self.has_neg_category = "neg_category_ids" in img_data[0]
+            self.has_not_exhaustive = "not_exhaustive_category_ids" in img_data[0]
+
+        # 初始化not_exhaustive_category_ids字典
+        self.img_nel = {}
+        for d in img_data:
+            if self.has_not_exhaustive and "not_exhaustive_category_ids" in d:
+                self.img_nel[d["id"]] = d["not_exhaustive_category_ids"]
+            else:
+                # 如果没有该字段，设为空列表（表示所有类别都是穷尽标注的）
+                self.img_nel[d["id"]] = []
+
         # per image list of categories present in image
         img_pl = defaultdict(set)
         for ann in gts:
             img_pl[ann["image_id"]].add(ann["category_id"])
-        # per image map of categoires which have missing gt. For these
-        # categories we don't penalize the detector for flase positives.
-        self.img_nel = {d["id"]: d["not_exhaustive_category_ids"] for d in img_data}
 
-        for dt in dts:
-            img_id, cat_id = dt["image_id"], dt["category_id"]
-            if cat_id not in img_nl[img_id] and cat_id not in img_pl[img_id]:
-                continue
-            self._dts[img_id, cat_id].append(dt)
+        # 处理dt过滤
+        if self.has_neg_category:
+            # 如果有neg_category_ids字段，使用原有逻辑
+            img_nl = {d["id"]: d["neg_category_ids"] for d in img_data}
+            for dt in dts:
+                img_id, cat_id = dt["image_id"], dt["category_id"]
+                if cat_id not in img_nl[img_id] and cat_id not in img_pl[img_id]:
+                    continue
+                self._dts[img_id, cat_id].append(dt)
+        else:
+            # 如果没有neg_category_ids字段，使用简化逻辑
+            for dt in dts:
+                img_id, cat_id = dt["image_id"], dt["category_id"]
+                if cat_id not in img_pl[img_id]:
+                    continue
+                self._dts[img_id, cat_id].append(dt)
 
         self.freq_groups = self._prepare_freq_group()
 
@@ -387,10 +416,19 @@ class LVISEval:
 
         # For LVIS we will ignore any unmatched detection if that category was
         # not exhaustively annotated in gt.
-        dt_ig_mask = [
-            d["area"] < area_rng[0] or d["area"] > area_rng[1] or d["category_id"] in self.img_nel[d["image_id"]]
-            for d in dt
-        ]
+        # 根据是否有not_exhaustive_category_ids字段来决定是否加入该判断
+        if self.has_not_exhaustive:
+            dt_ig_mask = [
+                d["area"] < area_rng[0] or d["area"] > area_rng[1] or d["category_id"] in self.img_nel[d["image_id"]]
+                for d in dt
+            ]
+        else:
+            # 如果没有该字段，只判断面积范围
+            dt_ig_mask = [
+                d["area"] < area_rng[0] or d["area"] > area_rng[1]
+                for d in dt
+            ]
+
         dt_ig_mask = np.array(dt_ig_mask).reshape((1, num_dt))  # 1 X num_dt
         dt_ig_mask = np.repeat(dt_ig_mask, num_thrs, 0)  # num_thrs X num_dt
         # Based on dt_ig_mask ignore any unmatched detection by updating dt_ig
@@ -993,6 +1031,7 @@ def create_common_lvis_eval(lvis_eval, img_ids, eval_imgs):
 
     lvis_eval.eval_imgs = eval_imgs
     lvis_eval.params.img_ids = img_ids
+
 
 def lvis_evaluation():
     pass

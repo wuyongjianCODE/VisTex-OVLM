@@ -1,11 +1,35 @@
 # Copyright (c) Facebook, Inc. and its affiliates. All Rights Reserved.
 import torch
+import numpy as np
+import cv2
 
 import pycocotools.mask as mask_utils
 
 # transpose
 FLIP_LEFT_RIGHT = 0
 FLIP_TOP_BOTTOM = 1
+
+
+def _poly_to_tensor(poly):
+    if torch.is_tensor(poly):
+        return poly.to(dtype=torch.float32)
+    return torch.as_tensor(np.asarray(poly, dtype=np.float32))
+
+
+def _rle_to_polygons(seg):
+    mask = mask_utils.decode(seg)
+    if mask.ndim == 3:
+        mask = mask[:, :, 0]
+    mask = np.ascontiguousarray(mask.astype(np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    polygons = []
+    for cnt in contours:
+        if cnt is None or len(cnt) < 3:
+            continue
+        poly = cnt.reshape(-1).astype(np.float32)
+        if poly.size >= 6:
+            polygons.append(torch.as_tensor(poly, dtype=torch.float32))
+    return polygons
 
 
 class Mask(object):
@@ -58,7 +82,18 @@ class Polygons(object):
     def __init__(self, polygons, size, mode):
         # assert isinstance(polygons, list), '{}'.format(polygons)
         if isinstance(polygons, list):
-            polygons = [torch.as_tensor(p, dtype=torch.float32) for p in polygons]
+            normalized = []
+            for p in polygons:
+                if isinstance(p, dict):
+                    normalized.extend(_rle_to_polygons(p))
+                elif isinstance(p, list) and p and isinstance(p[0], dict):
+                    for seg in p:
+                        normalized.extend(_rle_to_polygons(seg))
+                else:
+                    normalized.append(_poly_to_tensor(p))
+            polygons = normalized
+        elif isinstance(polygons, dict):
+            polygons = _rle_to_polygons(polygons)
         elif isinstance(polygons, Polygons):
             polygons = polygons.polygons
 
@@ -82,7 +117,7 @@ class Polygons(object):
             idx = 1
 
         for poly in self.polygons:
-            p = poly.clone()
+            p = _poly_to_tensor(poly).clone()
             TO_REMOVE = 1
             p[idx::2] = dim - poly[idx::2] - TO_REMOVE
             flipped_polygons.append(p)
@@ -98,7 +133,7 @@ class Polygons(object):
 
         cropped_polygons = []
         for poly in self.polygons:
-            p = poly.clone()
+            p = _poly_to_tensor(poly).clone()
             p[0::2] = p[0::2] - box[0]  # .clamp(min=0, max=w)
             p[1::2] = p[1::2] - box[1]  # .clamp(min=0, max=h)
             cropped_polygons.append(p)
@@ -109,23 +144,13 @@ class Polygons(object):
         ratios = tuple(float(s) / float(s_orig) for s, s_orig in zip(size, self.size))
         if ratios[0] == ratios[1]:
             ratio = ratios[0]
-            scaled_polys = []
-            if len(self.polygons)==0:
-                raise ValueError("empty polygon") 
-            for p in self.polygons:
-                if not isinstance(p, str):
-                    # print(p)
-                # else:
-                    scaled_polys.append(p*ratio)
-
-            # scaled_polys = [p * ratio for p in self.polygons]
-            # scaled_polys = [np.array(p) * ratio if isinstance(p, list) else p * ratio for p in self.polygons]
+            scaled_polys = [_poly_to_tensor(p) * ratio for p in self.polygons]
             return Polygons(scaled_polys, size, mode=self.mode)
 
         ratio_w, ratio_h = ratios
         scaled_polygons = []
         for poly in self.polygons:
-            p = poly.clone()
+            p = _poly_to_tensor(poly).clone()
             p[0::2] *= ratio_w
             p[1::2] *= ratio_h
             scaled_polygons.append(p)

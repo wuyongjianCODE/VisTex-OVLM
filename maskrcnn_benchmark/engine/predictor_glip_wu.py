@@ -295,7 +295,7 @@ class GLIPDemo(object):
         for box, color,label in zip(boxes, colors,labels_list):
             box = box.to(torch.int64)
             top_left, bottom_right = box[:2].tolist(), box[2:].tolist()
-            if label<=24:
+            if label<=15:
                 new_image = cv2.rectangle(
                     new_image, tuple(top_left), tuple(bottom_right), tuple(color), box_pixel)
 
@@ -338,17 +338,11 @@ class GLIPDemo(object):
 
         template = "{}:{:.2f}"
         previous_locations = []
-        # MY_LABELS='oval red cell.  oval red nucleus. round red cell.  round red nucleus. \
-        # oval purple cell.  oval purple nucleus. round purple cell.  round purple nucleus. \
-        # oval black cell.  oval black nucleus. round black cell.  round black nucleus. \
-        # oval deep purple cell.  oval deep purple nucleus. round deep purple cell.  round deep purple nucleus. \
-        # '
-        MY_LABELS = 'oval black cell . elliptical red cell. round red cell. round red nucleus. round purple cell. round purple nucleus. \
-round black cell. round black nucleus. round deep purple cell. round deep purple nucleus. \
- elliptical red nucleus. elliptical purple cell. elliptical purple nucleus. \
-elliptical black cell. elliptical black nucleus. elliptical deep purple cell. elliptical deep purple nucleus.\
-oval red cell. oval red nucleus. oval purple cell. oval purple nucleus. \
- oval black nucleus. oval deep purple cell. oval deep purple nucleus.'
+        MY_LABELS='oval red cell.  oval red nucleus. round red cell.  round red nucleus. \
+        oval purple cell.  oval purple nucleus. round purple cell.  round purple nucleus. \
+        oval black cell.  oval black nucleus. round black cell.  round black nucleus. \
+        oval deep purple cell.  oval deep purple nucleus. round deep purple cell.  round deep purple nucleus. \
+        '
         for box, score, label in zip(boxes, scores, new_labels):
             USE_THIS_TEXT=True
             x, y = box[:2]

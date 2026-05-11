@@ -332,6 +332,7 @@ def main():
                   local_rank=args.local_rank,
                   distributed=args.distributed,
                   use_tensorboard=args.use_tensorboard)
+
 from pycocotools.coco import COCO
 import shutil
 import numpy as np

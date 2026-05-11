@@ -54,12 +54,8 @@ class BertEncoder(nn.Module):
         act_layer=nn.ReLU
         drop=0.3
         if self.cfg.use_maple:
-            if self.cfg.weight96:
-                cout=96
-            else:
-                cout= 192
             cin = 768
-            
+            cout= 192
             self.maple_lang_input = nn.Parameter(torch.zeros(
                 1, 1,cin,))
             nn.init.uniform_(self.maple_lang_input.data, -1, 1)

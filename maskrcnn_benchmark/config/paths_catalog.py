@@ -29,6 +29,11 @@ def try_to_find(file, return_dir=False, search_path=['./DATASET', './OUTPUT', '.
 
 class DatasetCatalog(object):
     DATASETS = {
+        'nature_paper_train': {
+            "img_dir": "NATURE_PAPER",
+            "ann_file": "NATURE_PAPER/coco_annotations.json",
+            "is_train": True,
+        },
         # pretrained grounding dataset
         # mixed vg and coco
         "mixed_train": {
@@ -215,6 +220,122 @@ class DatasetCatalog(object):
             "img_dir": "DATASET/20241204",
             "ann_file": "DATASET/20241204/annotations_coco_filtered.json",
         },
+        "lungcomb_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20250917/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20250917/coco_annotations.json",
+            "is_train": True,
+        },
+        "lungcomb_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20250917/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20250917/coco_annotations.json",
+        },
+        # "lungmerged_grounding_train": {
+        #     "img_dir": "/home/data/jy/GLIP/DATASET/20251016OUT/patches/",
+        #     "ann_file": "/home/data/jy/GLIP/DATASET/20251016OUT/coco_annotations.json",
+        #     "is_train": True,
+        # },
+        "lungmerged_grounding_train": {
+            "img_dir": "20251217out/patches/",
+            "ann_file": "20251217out/coco_test_annotations.json",
+            "is_train": True,
+        },
+        "lungmerged_val": {
+            "img_dir": "20251217out/patches/",
+            "ann_file": "20251217out/coco_test_annotations.json",
+        },
+        "lungLIZ_BLANKGT_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/LIZ_as_lung/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/LIZ_as_lung/coco_annotations.json",
+        },
+        "lungmerged_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251016OUT/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251016OUT/coco_annotations.json",
+        },
+        "lungmerged_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251217out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251217out/coco_test_annotations.json",
+        },
+        "lungmergedA_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251217out/patches/train/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251217out/coco_train_annotations.json",
+            "is_train": True,
+        },
+        "lungmergedB_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251217out/patches/test/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251217out/coco_test_annotations.json",
+            "is_train": True,
+        },
+        "lungmergedA_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251217out/patches/train/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251217out/coco_train_annotations.json",
+        },
+        "lungmergedB_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251217out/patches/test/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251217out/coco_test_annotations.json",
+        },
+        "lungtest_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251205out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251205out/coco_test_annotations.json",
+        },
+        "lungtest_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251205out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251205out/coco_test_annotations.json",
+            "is_train": True,
+        },
+        "lungtest2_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251213out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251213out/coco_test_annotations.json",
+        },
+        "lungtest4_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20260204/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20260204/out/coco_annotations.json",
+        },
+        "lungtest3_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/lungALL-V/out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/lungALL-V/out/coco_annotations.json",
+            "is_train": True,
+        },
+         "lungtest3_trainasval": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/lungALL-V/out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/lungALL-V/out/coco_annotations.json",
+        },
+
+        "lungtest3_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/lungfinalV/out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/lungfinalV/out/coco_annotations.json",
+        },
+        "lungtest2_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20251213out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20251213out/coco_test_annotations.json",
+            "is_train": True,
+        },
+        "cocoliz_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/train_images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/train.json",
+            "is_train": True,
+        },
+        "lungfinal_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/2026final/out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/2026final/out/coco_annotations.json",
+            "is_train": True,
+        },
+        "lungfinal_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/2026final/out/patches/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/2026final/out/coco_annotations.json",
+        },
+        "cocoliz_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/val_images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/val.json",
+        },
+        "cocoliz_2025_valb": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/train_images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/Lizard_COCO_256_segm/train.json",
+        },
+
+        "lungcombM_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/LUNG_comb/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/LUNG_comb/anno_indivisual.json",
+        },
         "coco2_grounding_train_replaced": {
             "img_dir": "coco2/val2017",
             "ann_file": "coco2/annotations/instances_val2017.json",
@@ -254,9 +375,79 @@ class DatasetCatalog(object):
             "ann_file": "coco2s/annotations/instances_train2017.json",
             "is_train": True,
         },
+        "coco2s_epi_spindle_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle/annotations/instances_train2017.json",
+            "is_train": True,
+        },
+        "coco2s_epi_spindle_desc_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle_desc/annotations/instances_train2017.json",
+            "is_train": True,
+        },
         "coco2s_grounding_val": {
             "img_dir": "coco2s/val2017",
             "ann_file": "coco2s/annotations/instances_val2017.json",
+            "is_train": True,
+        },
+        "coco2s_val_1shot_seed1_grounding_train": {
+            "img_dir": "coco2s/val2017",
+            "ann_file": "coco2s/annotations/instances_val2017_1shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_val_5shot_seed1_grounding_train": {
+            "img_dir": "coco2s/val2017",
+            "ann_file": "coco2s/annotations/instances_val2017_5shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_20x_val_5shot_seed1_grounding_train": {
+            "img_dir": "coco2s_20x/val2017",
+            "ann_file": "coco2s_20x/annotations/instances_val2017_5shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_10x_val_5shot_seed1_grounding_train": {
+            "img_dir": "coco2s_10x/val2017",
+            "ann_file": "coco2s_10x/annotations/instances_val2017_5shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_val_10shot_seed1_grounding_train": {
+            "img_dir": "coco2s/val2017",
+            "ann_file": "coco2s/annotations/instances_val2017_10shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_val_50shot_seed1_grounding_train": {
+            "img_dir": "coco2s/val2017",
+            "ann_file": "coco2s/annotations/instances_val2017_50shot_seed1.json",
+            "is_train": True,
+        },
+        "coco3s_val_1shot_seed1_grounding_train": {
+            "img_dir": "coco3s/val2017",
+            "ann_file": "coco3s/annotations/instances_val2017_1shot_seed1.json",
+            "is_train": True,
+        },
+        "coco3s_val_5shot_seed1_grounding_train": {
+            "img_dir": "coco3s/val2017",
+            "ann_file": "coco3s/annotations/instances_val2017_5shot_seed1.json",
+            "is_train": True,
+        },
+        "coco3s_val_10shot_seed1_grounding_train": {
+            "img_dir": "coco3s/val2017",
+            "ann_file": "coco3s/annotations/instances_val2017_10shot_seed1.json",
+            "is_train": True,
+        },
+        "coco3s_val_50shot_seed1_grounding_train": {
+            "img_dir": "coco3s/val2017",
+            "ann_file": "coco3s/annotations/instances_val2017_50shot_seed1.json",
+            "is_train": True,
+        },
+        "coco2s_epi_spindle_grounding_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle/annotations/instances_val2017.json",
+            "is_train": True,
+        },
+        "coco2s_epi_spindle_desc_grounding_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle_desc/annotations/instances_val2017.json",
             "is_train": True,
         },
         "coco1s_grounding_val": {
@@ -268,10 +459,60 @@ class DatasetCatalog(object):
             "img_dir": "coco2s/train2017",
             "ann_file": "coco2s/annotations/instances_train2017.json",
         },
-        "coco1s_grounding_train": {
-            "img_dir": "coco1s/train2017",
-            "ann_file": "coco1s/annotations/instances_train2017.json",
+        "coco2s_epi_spindle_2017_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle/annotations/instances_val2017.json",
+        },
+        "coco2s_epi_spindle_desc_2017_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco2s/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco2s_epi_spindle_desc/annotations/instances_val2017.json",
+        },
+        "deepiif_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/deepiif_coco/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/deepiif_coco/annotations/instances_train2017.json",
             "is_train": True,
+        },
+        "deepiif_5shot_seed1_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/deepiif_coco/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/deepiif_coco/annotations/instances_train2017_5shot_seed1.json",
+            "is_train": True,
+        },
+        "deepiif_5shot_seed2_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/deepiif_coco/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/deepiif_coco/annotations/instances_train2017_5shot_seed2.json",
+            "is_train": True,
+        },
+        "deepiif_5shot_seed3_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/deepiif_coco/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/deepiif_coco/annotations/instances_train2017_5shot_seed3.json",
+            "is_train": True,
+        },
+        "deepiif_2017_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/deepiif_coco/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/deepiif_coco/annotations/instances_val2017.json",
+        },
+        "pannuke_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/pannuke/train2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/pannuke/annotations/instances_train2017.json",
+            "is_train": True,
+        },
+        "pannuke_2017_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/pannuke/val2017",
+            "ann_file": "/home/data/jy/GLIP/DATASET/pannuke/annotations/instances_val2017.json",
+        },
+        "coco1s_grounding_train": {
+            "img_dir": "MoNuSAC_cropped_250x250",#"coco1s/train2017",
+            "ann_file": "Mo_Train/MoNuSAC_images_and_annotations/monusac_cropped_250x250_coco.json",#"coco1s/annotations/instances_train2017.json",
+            "is_train": True,
+        },
+        "coin_monu_grounding_train": {
+            "img_dir": "/home/data/jy/COIN/data/MoNuSeg_patches/train/image",
+            "ann_file": "/home/data/jy/GLIP-main/jsonfiles_NEW/odam-layer0_cpn9-fg-bg_polygon.json",#"/home/data/jy/COIN/data/MoNuSeg_patches/train/coco_annotations.json",
+            "is_train": True,
+        },
+        "coin_monu_val": {
+            "img_dir": "/home/data/jy/COIN/data/MoNuSeg_patches/test/image",
+            "ann_file": "/home/data/jy/GLIP-main/data/MoNuSeg_patches/test/coco_annotations.json",
         },
         "coco3_grounding_train_replaced": {
             "img_dir": "coco3/val2017",
@@ -294,8 +535,14 @@ class DatasetCatalog(object):
         # },
         "lvis_grounding_train": {
             "img_dir": "coco0",
-            "ann_file": "/data1/wyj/GLIP/DATASET/coco/annotations/lvis_v1_minival_inserted_image_name_iscrowd.json",#"coco0/annotations/lvis_od_val.json",
+            "ann_file": "/data1/wyj/GLIP/DATASET/coco/annotations/lvis_v1_minival_inserted_image_name_iscrowd.json",
+            # "coco0/annotations/lvis_od_val.json",
             "is_train": True,
+        },
+        "lvis_grounding_train": {
+            "img_dir": "coco1s/train2017",
+            "ann_file": "coco1s/annotations/instances_train2017.json",
+                        "is_train": True,
         },
         "lvis2_grounding_train": {
             "img_dir": "coco0",
@@ -391,6 +638,12 @@ class DatasetCatalog(object):
         "lidc_grounding_train": {
             "img_dir": "LIDC/LIDC_high/train2017/",
             "ann_file": "LIDC/LIDC_high/annotations/instances_train2017.json",
+            "is_train": True,
+        },
+        "LIDC_grounding_train": {
+            "img_dir": "LIDC/LIDC_high/val2017/",
+            "ann_file": "LIDC/LIDC_high/annotations/instances_val2017.json",
+            "is_train": True,
         },
         "lidc_2017_val": {
             "img_dir": "LIDC/LIDC_high/val2017/",
@@ -473,8 +726,38 @@ class DatasetCatalog(object):
             "ann_file": "odinw/VehiclesOpenImages/416x416/test/annotations_without_background.json",
         },
         "lvis_val": {
-            "img_dir": "coco0",
-            "ann_file": "/data1/wyj/GLIP/DATASET/coco/annotations/lvis_v1_minival_inserted_image_name_iscrowd.json",#"coco0/annotations/lvis_od_val.json"
+            "img_dir": "coco1s/train2017",
+            "ann_file": "coco1s/annotations/instances_train2017.json",
+        },
+        "object365_grounding_train": {
+            "img_dir": "Object365/val",
+            "ann_file": "/home/data/jy/GLIP/DATASET/Object365/val/zhiyuan_objv2_val.json",
+            "is_train": True,
+        },
+        "object365_val": {
+            "img_dir": "Object365/val",
+            "ann_file": "/home/data/jy/GLIP/DATASET/Object365/val/zhiyuan_objv2_val.json",
+            # "coco0/annotations/lvis_od_val.json"
+        },
+        "object365A_grounding_train": {
+            "img_dir": "Object365/val",
+            "ann_file": "Object365/val/zhiyuan_objv2_val_split_part1.json",
+            "is_train": True,
+        },
+        "object365B_grounding_train": {
+            "img_dir": "Object365/val",
+            "ann_file": "Object365/val/zhiyuan_objv2_val_split_part2.json",
+            "is_train": True,
+        },
+        "object365_valA": {
+            "img_dir": "Object365/val",
+            "ann_file": "Object365/val/zhiyuan_objv2_val_split_part1.json",
+            # "coco0/annotations/lvis_od_val.json"
+        },
+        "object365_valB": {
+            "img_dir": "Object365/val",
+            "ann_file": "Object365/val/zhiyuan_objv2_val_split_part2.json",
+            # "coco0/annotations/lvis_od_val.json"
         },
         "lvis2_val": {
             "img_dir": "coco0",
@@ -499,6 +782,11 @@ class DatasetCatalog(object):
         "coco_grounding_train_consep7": {
             "img_dir": "consepCOCO/train2017",
             "ann_file": "consepCOCO/annotations/instances_train2017.json",
+            "is_train": True
+        },
+        "lungscc_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco_lung_scc_dataset/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco_lung_scc_dataset/annotations/instances_train2024.json",
             "is_train": True
         },
         "coco_2017_train_consep7": {
@@ -581,6 +869,14 @@ class DatasetCatalog(object):
             "img_dir": "coco2s/val2017",
             "ann_file": "coco2s/annotations/instances_val2017.json"
         },
+        "coco2s_20x_2017_val": {
+            "img_dir": "coco2s_20x/val2017",
+            "ann_file": "coco2s_20x/annotations/instances_val2017.json"
+        },
+        "coco2s_10x_2017_val": {
+            "img_dir": "coco2s_10x/val2017",
+            "ann_file": "coco2s_10x/annotations/instances_val2017.json"
+        },
         "coco1s_2017_val": {
             "img_dir": "coco1s/train2017",
             "ann_file": "coco1s/annotations/instances_train2017.json"
@@ -600,6 +896,43 @@ class DatasetCatalog(object):
         "Cell_density": {
             "img_dir": "Cell_density_coco/val2017/",
             "ann_file": "Cell_density_coco/annotations/instances_train2017.json"
+        },
+        "central_2017_val": {
+            "img_dir": "selected_patches/",
+            "ann_file": "selected_patches/coco_annotations.json"
+        },
+        "central_2017BJ_val": {
+            "img_dir": "selected_patchesBJ/",
+            "ann_file": "selected_patchesBJ/coco_annotations.json"#!
+        },
+        "central_2017BJ2_val": {
+            "img_dir": "selected_patchesBJ2/",
+            "ann_file": "selected_patchesBJ2/coco_annotations.json"#!
+        },
+        "central_2017SZ_val": {
+            "img_dir": "selected_patchesSZ/",
+            "ann_file": "selected_patchesSZ/coco_annotations.json"#!
+        },
+        "lungscc_2017_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/coco_lung_scc_dataset/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/coco_lung_scc_dataset/annotations/instances_test2024.json"
+        },
+        "lung9class_grounding_train": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20250912QuPath/train/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20250912QuPath/train/annotations.json",
+            "is_train": True
+        },
+        "lung9class_2025_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/20250912QuPath/train/images/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/20250912QuPath/train/annotations.json"
+        },
+        "central_2017b_val": {
+            "img_dir": "central_patches0/",
+            "ann_file": "central_patches0/coco_annotations.json"
+        },
+                "central_2017c_val": {
+            "img_dir": "/home/data/jy/GLIP/DATASET/NATURE_PAPER/",
+            "ann_file": "/home/data/jy/GLIP/DATASET/NATURE_PAPER/coco_annotations.json"
         },
         "coco_2014_minival": {
             "img_dir": "coco/val2014",

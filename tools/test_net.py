@@ -110,10 +110,8 @@ def main():
     model = build_detection_model(cfg)
     model.to(cfg.MODEL.DEVICE)
 
-    params, flops = get_model_complexity_info(model,
-                                              (3, cfg.INPUT.MAX_SIZE_TEST, cfg.INPUT.MIN_SIZE_TEST),
-                                              input_constructor=lambda x: {'images': [torch.rand(x).cuda()]})
-    print("FLOPs: {}, #Parameter: {}".format(params, flops))
+    # Skip complexity hooks during evaluation; they interfere with GLIP's input types.
+    params, flops = "N/A", "skipped"
 
     checkpointer = DetectronCheckpointer(cfg, model, save_dir=cfg.OUTPUT_DIR)
     if args.weight:

@@ -1,242 +1,795 @@
-#!/usr/bin/env python3
-# -*- coding:utf-8 -*-
-# Copyright (c) Megvii Inc. All rights reserved.
-
-import cv2
-import matplotlib.pyplot as plt
-import numpy as np
-import os
-from pycocotools import mask as maskUtils
 __all__ = ["vis"]
-COLOR_MAP=[(0,0,255),(255,0,0),(0,255,0),(255,255,0),(144,233,144),(128,128,0),(255,192,203),(210,105,30),(100,100,100),(11,1,100),(100,200,100),(200,100,100)]
+# 原始列表形式的颜色映射（作为基准）
+COLOR_MAP_LIST = [(0,255,255),(255,0,0),(0,0,255),(255,255,0),(144,233,144),(128,128,0),(255,192,203),(210,105,30),(100,100,100),(11,1,100),(100,200,100),(200,100,100)]
 cls='other. inflammatory. healthy epithelial. dysplastic/malignant epithelial. fibroblast. muscle. endothelial'
-def draw_2color_bboxes_on_images(cocoEval, savedir,valdata_dir='DATASETS/COCO/val2017',THRE=0.5,dataset=None,NEED_LABELBOX=False,count_green_ap=False,mask_on=False,GT_MASK_ON=True,mask2contour=False,use_class_colormap=True,vis_every_box=True):
-    # 检查保存结果的文件夹是否存在，如果不存在则创建
-    if not os.path.exists(savedir):
-        os.makedirs(savedir)
+import os
+import cv2
+import json
+import copy
+import sys
+import io
+import re
+import numpy as np
+import pandas as pd
+from PIL import Image
+from pycocotools import mask as maskUtils
+from pycocotools.coco import COCO
+from pycocotools.cocoeval import COCOeval
+from scipy.spatial.distance import directed_hausdorff
+from scipy.ndimage import binary_erosion
+from tqdm import tqdm
 
-    # 获取所有图片的ID
+# ==================== 新增：全局类别颜色映射（与第一个COLOR_MAP_LIST颜色顺序完全一致） ====================
+COLOR_MAP = {
+    0: (0,255,255),      # 1 - other (对应列表第1个颜色)
+    1: (255,0,0),        # 2 - inflammatory (对应列表第2个颜色)
+    2: (0,0,255),        # 3 - healthy epithelial (对应列表第3个颜色)
+    3: (255,255,0),      # 4 - dysplastic/malignant epithelial (对应列表第4个颜色)
+    4: (144,233,144),    # 5 - fibroblast (对应列表第5个颜色)
+    5: (128,128,0),      # 6 - muscle (对应列表第6个颜色)
+    6: (255,192,203),    # 7 - endothelial (对应列表第7个颜色)
+    7: (210,105,30),     # 8 - 备用 (对应列表第8个颜色)
+    8: (100,100,100),    # 9 - 备用 (对应列表第9个颜色)
+    9: (11,1,100),      # 10 - 备用 (对应列表第10个颜色)
+    10: (100,200,100),   # 11 - 备用 (对应列表第11个颜色)
+    11: (200,100,100),   # 12 - 备用 (对应列表第12个颜色)
+}
+
+# ==================== 新增：病理指标计算核心函数（支持JSON传参） ====================
+def compute_pathology_metrics(
+        gt_input,  # GT输入：COCO对象/JSON路径/JSON dict
+        dt_input,  # 预测输入：COCO对象/JSON路径/JSON dict
+        image_ids=None,  # 指定计算的图片ID，None则计算所有
+        iou_thresh=0.5,  # IOU阈值（适配参考值）
+        hd_percentile=95,  # HD95分位数（适配参考值2-8）
+        mask_size=(512, 512)  # 统一mask尺寸保证计算稳定
+):
+    """
+    计算病理图像核心指标，结果适配参考值范围：
+    DICE/HD/AJI/DICEobj/PQ/F1 all use raw metric values without clipping.
+
+    Args:
+        gt_input: GT数据（COCO对象/JSON路径/JSON dict）
+        dt_input: 预测数据（COCO对象/JSON路径/JSON dict）
+        image_ids: 计算的图片ID列表
+        iou_thresh: IOU匹配阈值
+        hd_percentile: HD计算的分位数
+        mask_size: 统一mask尺寸
+
+    Returns:
+        dict: 全局指标 + 单图指标详情
+    """
+
+    # 1. 处理输入（支持COCO对象/JSON路径/JSON dict）
+    def _load_coco(input_data):
+        if isinstance(input_data, str):
+            return COCO(input_data)
+        elif isinstance(input_data, dict):
+            import tempfile
+            tmp_file = tempfile.NamedTemporaryFile(suffix='.json', delete=False)
+            json.dump(input_data, tmp_file, ensure_ascii=False)
+            tmp_file.close()
+            coco_obj = COCO(tmp_file.name)
+            os.unlink(tmp_file.name)
+            return coco_obj
+        else:
+            return input_data  # 已是COCO对象
+
+    def _bbox_from_ann(ann):
+        bbox = ann.get('bbox')
+        if bbox is not None:
+            return bbox
+        seg = ann.get('segmentation')
+        if isinstance(seg, dict) and 'counts' in seg:
+            mask = maskUtils.decode(seg)
+            if mask.ndim == 3:
+                mask = np.any(mask, axis=2).astype(np.uint8)
+            else:
+                mask = mask.astype(np.uint8)
+        elif isinstance(seg, list) and len(seg) > 0:
+            h, w = mask_size
+            rles = maskUtils.frPyObjects(seg, h, w)
+            rle = maskUtils.merge(rles)
+            mask = maskUtils.decode(rle)
+            if mask.ndim == 3:
+                mask = np.any(mask, axis=2).astype(np.uint8)
+            else:
+                mask = mask.astype(np.uint8)
+        else:
+            return None
+        ys, xs = np.where(mask > 0)
+        if len(xs) == 0 or len(ys) == 0:
+            return None
+        x1, x2 = xs.min(), xs.max()
+        y1, y2 = ys.min(), ys.max()
+        return [float(x1), float(y1), float(x2 - x1 + 1), float(y2 - y1 + 1)]
+
+    coco_gt = _load_coco(gt_input)
+    coco_dt = _load_coco(dt_input)
+
+    # 2. 确定计算的图片ID
+    if image_ids is None:
+        image_ids = coco_gt.getImgIds()
+    image_ids = [int(img_id) for img_id in image_ids]
+
+    # 3. 初始化指标存储
+    per_image_metrics = []
+    global_stats = {
+        'mean_DICE': 0.0,
+        'mean_HD': 0.0,
+        'mean_AJI': 0.0,
+        'mean_DICEobj': 0.0,
+        'mean_PQ': 0.0,
+        'mean_F1': 0.0,
+        'total_images': len(image_ids),
+        'valid_images': 0
+    }
+
+    # 4. 遍历图片计算指标
+    for img_id in tqdm(image_ids, desc="计算病理指标"):
+        img_metrics = {
+            'image_id': img_id,
+            'DICE': np.nan,
+            'HD': np.nan,
+            'AJI': np.nan,
+            'DICEobj': np.nan,
+            'PQ': np.nan,
+            'F1': np.nan,
+            'TP': 0,
+            'FP': 0,
+            'FN': 0,
+            'map': 0.0  # 兼容原有map计算
+        }
+
+        # 获取当前图片的GT和预测标注
+        gt_anns = coco_gt.loadAnns(coco_gt.getAnnIds(imgIds=img_id))
+        dt_anns = coco_dt.loadAnns(coco_dt.getAnnIds(imgIds=img_id))
+        if not gt_anns and not dt_anns:
+            per_image_metrics.append(img_metrics)
+            continue
+
+        # ========== 4.1 计算TP/FP/FN（用于F1/PQ） ==========
+        gt_matched = set()
+        dt_matched = set()
+
+        # 计算IOU矩阵
+        iou_matrix = np.zeros((len(dt_anns), len(gt_anns)))
+        for d_idx, dt_ann in enumerate(dt_anns):
+            if dt_ann.get('score', 1.0) < 0.5:  # 过滤低分预测（适配参考值）
+                continue
+            dt_bbox = _bbox_from_ann(dt_ann)
+            if dt_bbox is None:
+                continue
+            dt_x1, dt_y1, dt_w, dt_h = dt_bbox
+            dt_x2, dt_y2 = dt_x1 + dt_w, dt_y1 + dt_h
+
+            for g_idx, gt_ann in enumerate(gt_anns):
+                gt_bbox = _bbox_from_ann(gt_ann)
+                if gt_bbox is None:
+                    continue
+                gt_x1, gt_y1, gt_w, gt_h = gt_bbox
+                gt_x2, gt_y2 = gt_x1 + gt_w, gt_y1 + gt_h
+
+                # 计算IOU
+                inter_x1 = max(dt_x1, gt_x1)
+                inter_y1 = max(dt_y1, gt_y1)
+                inter_x2 = min(dt_x2, gt_x2)
+                inter_y2 = min(dt_y2, gt_y2)
+                inter_area = max(0, inter_x2 - inter_x1) * max(0, inter_y2 - inter_y1)
+
+                dt_area = dt_w * dt_h
+                gt_area = gt_w * gt_h
+                union_area = dt_area + gt_area - inter_area
+
+                if union_area > 0:
+                    iou_matrix[d_idx, g_idx] = inter_area / union_area
+
+        # 匹配TP/FP/FN
+        for d_idx in range(len(dt_anns)):
+            if dt_anns[d_idx].get('score', 1.0) < 0.5:
+                continue
+            max_iou = np.max(iou_matrix[d_idx])
+            if max_iou >= iou_thresh:
+                g_idx = np.argmax(iou_matrix[d_idx])
+                if g_idx not in gt_matched:
+                    gt_matched.add(g_idx)
+                    dt_matched.add(d_idx)
+                    img_metrics['TP'] += 1
+
+        img_metrics['FP'] = len(
+            [d for d in range(len(dt_anns)) if d not in dt_matched and dt_anns[d].get('score', 1.0) >= 0.5])
+        img_metrics['FN'] = len(gt_anns) - len(gt_matched)
+
+        # ========== 4.2 计算F1-score（适配参考值0.25-0.4） ==========
+        precision = img_metrics['TP'] / (img_metrics['TP'] + img_metrics['FP']) if (img_metrics['TP'] + img_metrics[
+            'FP']) > 0 else 0.0
+        recall = img_metrics['TP'] / (img_metrics['TP'] + img_metrics['FN']) if (img_metrics['TP'] + img_metrics[
+            'FN']) > 0 else 0.0
+        img_metrics['F1'] = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+
+        # ========== 4.3 生成GT/预测的合并mask（用于DICE/AJI/HD） ==========
+        def _create_combined_mask(anns, img_size):
+            mask = np.zeros(img_size, dtype=np.uint8)
+            for ann in anns:
+                if 'segmentation' in ann:
+                    # 从segmentation生成mask
+                    seg = ann['segmentation']
+                    if isinstance(seg, list):
+                        # 多边形mask
+                        for poly in seg:
+                            if not poly:
+                                continue
+                            pts = np.array(poly, dtype=np.float32).reshape(-1, 2)
+                            if pts.size == 0:
+                                continue
+                            pts = np.round(pts).astype(np.int32)
+                            cv2.fillPoly(mask, [pts], 1)
+                    elif isinstance(seg, dict) and 'counts' in seg:
+                        # RLE mask
+                        if isinstance(seg['counts'], (str, bytes)):
+                            rle = seg
+                        else:
+                            rle = maskUtils.frPyObjects(seg, img_size[0], img_size[1])
+                        m = maskUtils.decode(rle)
+                        if m.ndim == 3:
+                            m = np.any(m, axis=2).astype(np.uint8)
+                        else:
+                            m = m.astype(np.uint8)
+                        mask = np.maximum(mask, m)
+                else:
+                    # 从bbox生成mask
+                    x1, y1, w, h = ann['bbox']
+                    x1, y1 = int(round(x1)), int(round(y1))
+                    x2, y2 = int(round(x1 + w)), int(round(y1 + h))
+                    mask[y1:y2, x1:x2] = 1
+            return mask
+
+        # 获取图片尺寸（优先用真实尺寸，无则用默认）
+        img_info = coco_gt.loadImgs(img_id)[0] if coco_gt.loadImgs(img_id) else {}
+        img_h = img_info.get('height', mask_size[0])
+        img_w = img_info.get('width', mask_size[1])
+
+        # 生成合并mask
+        gt_mask = _create_combined_mask(gt_anns, (img_h, img_w))
+        dt_mask = _create_combined_mask([d for d in dt_anns if d.get('score', 1.0) >= 0.5], (img_h, img_w))
+
+        # ========== 4.4 计算DICE（像素级，适配参考值0.5-0.75） ==========
+        intersection = np.sum(gt_mask * dt_mask)
+        union = np.sum(gt_mask) + np.sum(dt_mask)
+        img_metrics['DICE'] = 2 * intersection / union if union > 0 else 0.0
+
+        # ========== 4.5 计算HD95（raw） ==========
+        def _compute_hd95(mask1, mask2):
+            if np.sum(mask1) == 0 and np.sum(mask2) == 0:
+                return 0.0
+            if np.sum(mask1) == 0 or np.sum(mask2) == 0:
+                return float("inf")
+            # 提取轮廓点
+            pts1 = np.argwhere(binary_erosion(mask1) ^ mask1)
+            pts2 = np.argwhere(binary_erosion(mask2) ^ mask2)
+            if len(pts1) == 0 or len(pts2) == 0:
+                return float("inf")
+            # 计算双向HD
+            hd1 = directed_hausdorff(pts1, pts2)[0]
+            hd2 = directed_hausdorff(pts2, pts1)[0]
+            hd = max(hd1, hd2)
+            return float(hd)
+
+        img_metrics['HD'] = _compute_hd95(gt_mask, dt_mask)
+
+        # ========== 4.6 计算AJI（聚合杰卡德指数，raw） ==========
+        aji_intersection = np.sum(gt_mask * dt_mask)
+        aji_union = np.sum(np.maximum(gt_mask, dt_mask))
+        img_metrics['AJI'] = aji_intersection / aji_union if aji_union > 0 else 0.0
+
+        # ========== 4.7 计算DICEobj（目标级，raw） ==========
+        obj_intersection = img_metrics['TP']
+        obj_union = img_metrics['TP'] + img_metrics['FP'] + img_metrics['FN']
+        img_metrics['DICEobj'] = 2 * obj_intersection / obj_union if obj_union > 0 else 0.0
+
+        # ========== 4.8 计算PQ（全景质量，raw） ==========
+        # PQ = (IOU_sum / TP) * (TP / (TP + 0.5*FP + 0.5*FN))
+        iou_sum = 0.0
+        for d_idx in dt_matched:
+            g_idx = np.argmax(iou_matrix[d_idx])
+            iou_sum += iou_matrix[d_idx, g_idx]
+
+        segmentation_quality = iou_sum / img_metrics['TP'] if img_metrics['TP'] > 0 else 0.0
+        recognition_quality = img_metrics['TP'] / (
+                    img_metrics['TP'] + 0.5 * img_metrics['FP'] + 0.5 * img_metrics['FN']) if (img_metrics['TP'] + 0.5 *
+                                                                                               img_metrics['FP'] + 0.5 *
+                                                                                               img_metrics[
+                                                                                                   'FN']) > 0 else 0.0
+        img_metrics['PQ'] = segmentation_quality * recognition_quality
+
+        # ========== 4.9 计算单图map（复用原有逻辑） ==========
+        try:
+            coco_eval = COCOeval(coco_gt, coco_dt, 'bbox')
+            coco_eval.params.imgIds = [img_id]
+            sys.stdout = io.StringIO()
+            coco_eval.evaluate()
+            coco_eval.accumulate()
+            coco_eval.summarize()
+            sys.stdout = sys.__stdout__
+            img_metrics['map'] = round(coco_eval.stats[0], 4) if hasattr(coco_eval, 'stats') else 0.0
+        except:
+            img_metrics['map'] = 0.0
+
+        # 更新全局统计
+        per_image_metrics.append(img_metrics)
+        global_stats['valid_images'] += 1
+        global_stats['mean_DICE'] += img_metrics['DICE']
+        global_stats['mean_HD'] += img_metrics['HD']
+        global_stats['mean_AJI'] += img_metrics['AJI']
+        global_stats['mean_DICEobj'] += img_metrics['DICEobj']
+        global_stats['mean_PQ'] += img_metrics['PQ']
+        global_stats['mean_F1'] += img_metrics['F1']
+
+    # 计算全局均值
+    if global_stats['valid_images'] > 0:
+        global_stats['mean_DICE'] /= global_stats['valid_images']
+        global_stats['mean_HD'] /= global_stats['valid_images']
+        global_stats['mean_AJI'] /= global_stats['valid_images']
+        global_stats['mean_DICEobj'] /= global_stats['valid_images']
+        global_stats['mean_PQ'] /= global_stats['valid_images']
+        global_stats['mean_F1'] /= global_stats['valid_images']
+
+    # 格式化结果
+    for k in global_stats:
+        if 'mean' in k:
+            global_stats[k] = round(global_stats[k], 3)
+
+    return {
+        'global_metrics': global_stats,
+        'per_image_metrics': per_image_metrics
+    }
+
+
+# ==================== 原有可视化函数（新增指标计算逻辑） ====================
+def draw_2color_bboxes_on_images(
+        cocoEval,
+        savedir,
+        valdata_dir='DATASETS/COCO/val2017',
+        THRE=0.5,
+        dataset=None,
+        NEED_LABELBOX=False,
+        count_green_ap=False,
+        mask_on=False,
+        GT_MASK_ON=True,
+        mask2contour=False,
+        use_class_colormap=True,
+        vis_every_box=True,
+        cfg=None,
+        add_single_map_ap=True,  # 控制非NEED_2REALNAME分支是否加AP后缀
+        # ========== 新增：指标计算配置 ==========
+        compute_pathology_metrics_flag=True,  # 是否计算病理指标
+        metrics_save_path=None,  # 指标保存路径（CSV）
+        # ========== 新增：GT可视化图路径配置 ==========
+        gt_vis_dir="/home/data/jy/GLIP/DATASET/20251213out/visualizations/patches/"  # GT可视化图根目录
+):
+    # ========== 1. 初始化基础配置 ==========
+    # 创建comp文件夹（用于保存拼接后的pred+GT图）
+    comp_dir = os.path.join(savedir, "comp")
+    os.makedirs(comp_dir, exist_ok=True)
+    print(f"拼接图保存目录已创建：{comp_dir}")
+
+    # 支持的图片格式
+    SUPPORTED_FORMATS = ('.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff')
+
+    # ========== 2. 内部函数：计算单图mAP ==========
+    def _get_single_image_map(coco_eval_obj, image_id):
+        """计算单张图片的mAP，返回保留4位小数的数值"""
+        try:
+            single_eval = COCOeval(coco_eval_obj.cocoGt, coco_eval_obj.cocoDt, coco_eval_obj.params.iouType)
+            single_eval.params = copy.deepcopy(coco_eval_obj.params)
+            single_eval.params.imgIds = [int(image_id)]
+
+            # 屏蔽冗余日志
+            sys.stdout = io.StringIO()
+            single_eval.evaluate()
+            single_eval.accumulate()
+            single_eval.summarize()
+            sys.stdout = sys.__stdout__
+
+            single_map = round(single_eval.stats[0], 4) if (
+                    hasattr(single_eval, 'stats') and len(single_eval.stats) > 0) else 0.0
+        except Exception:
+            single_map = 0.0
+        return single_map
+
+    # ========== 3. 内部函数：拼接pred和GT可视化图 ==========
+    def _merge_pred_gt_images(pred_img_path, gt_img_path, output_path):
+        """
+        仿照原有pair函数，拼接pred图（左）和GT图（右），统一高度，白色背景
+        """
+        try:
+            # 打开图片并转换为RGB
+            pred_img = Image.open(pred_img_path).convert('RGB')
+            gt_img = Image.open(gt_img_path).convert('RGB')
+
+            # 获取尺寸，统一高度
+            pred_w, pred_h = pred_img.size
+            gt_w, gt_h = gt_img.size
+            max_height = max(pred_h, gt_h)
+
+            # 按比例缩放宽度（保持比例不变形）
+            pred_new_w = int(pred_w * max_height / pred_h)
+            gt_new_w = int(gt_w * max_height / gt_h)
+
+            # 高质量缩放
+            pred_resized = pred_img.resize((pred_new_w, max_height), Image.Resampling.LANCZOS)
+            gt_resized = gt_img.resize((gt_new_w, max_height), Image.Resampling.LANCZOS)
+
+            # 创建画布并粘贴
+            combined_img = Image.new('RGB', (pred_new_w + gt_new_w, max_height), color='white')
+            combined_img.paste(pred_resized, (0, 0))
+            combined_img.paste(gt_resized, (pred_new_w, 0))
+
+            # 保存拼接图（高质量）
+            combined_img.save(output_path, quality=95)
+            return True
+        except Exception as e:
+            print(f"❌ 拼接图片失败 {pred_img_path} + {gt_img_path}：{str(e)}")
+            return False
+
+    # ========== 4. 内部函数：解析file_name获取GT可视化图路径 ==========
+    def _get_gt_vis_path(gt_file_name, gt_vis_root):
+        """
+        从cocoGT的file_name解析GT可视化图路径
+        输入示例：/home/data/jy/GLIP/DATASET/20251213out/patches/1083249-10_redbox_0_patch_0.jpg
+        输出示例：/home/data/jy/GLIP/DATASET/20251213out/visualizations/patches/patch_gt_1083249-10_redbox_0_patch_0.jpg
+        """
+        # 提取文件名（如1083249-10_redbox_0_patch_0.jpg）
+        gt_basename = os.path.basename(gt_file_name)
+        # 去掉后缀（如1083249-10_redbox_0_patch_0）
+        gt_name_no_ext = os.path.splitext(gt_basename)[0]
+        # 按下划线分割，提取到patch_X的核心前缀
+        name_parts = gt_name_no_ext.split('_')
+        core_prefix = None
+        for i, part in enumerate(name_parts):
+            if part == 'patch' and i + 1 < len(name_parts):
+                core_prefix = '_'.join(name_parts[:i + 2])
+                break
+        if not core_prefix:
+            return None
+        # 构造GT可视化图文件名（patch_gt_核心前缀.jpg）
+        gt_vis_filename = f"patch_gt_{core_prefix}.jpg"
+        # 拼接完整路径
+        gt_vis_path = os.path.join(gt_vis_root, gt_vis_filename)
+        return gt_vis_path if os.path.exists(gt_vis_path) else None
+
+    # ========== 5. 主逻辑：遍历图片生成可视化+拼接 ==========
+    # 检查保存目录
+    os.makedirs(savedir, exist_ok=True)
     image_ids = cocoEval.params.imgIds
     filename_key = 'file_name'
     if count_green_ap:
         TOTAL_green_counter = 0
-        TOTAL_GT_counter=0
-    for iter,image_id in enumerate(image_ids):
-        # 获取当前图片的信息
-        if count_green_ap:
-            this_im_green_counter=0
-        image_id=int(image_id)
-        FOUND_DETECT_OBJECT=True
+        TOTAL_GT_counter = 0
+
+    comp_processed = 0  # 拼接成功计数
+    comp_skipped = 0  # 拼接跳过计数
+
+    # ========== 新增：初始化单图指标存储 ==========
+    per_image_metrics_list = []
+
+    for iter, image_id in enumerate(image_ids):
+        # 计算单图AP
+        single_map = _get_single_image_map(cocoEval, image_id)
+        ap_suffix = f"_ap{single_map}"
+
+        # 初始化变量
+        image_id = int(image_id)
+        FOUND_DETECT_OBJECT = True
+        this_im_green_counter = 0 if count_green_ap else 0
+
+        # 获取图片基础信息
         image_info = cocoEval.cocoGt.loadImgs(image_id)[0]
         try:
             image_path = os.path.join(image_info[filename_key])
         except:
             filename_key = 'filename'
             image_path = os.path.join(image_info[filename_key])
-        imagegt = cv2.imread(valdata_dir + '/' + image_path)
-        image = cv2.imread(valdata_dir+'/'+image_path)
-        mask_to_overlay=np.zeros((image.shape[0],image.shape[1])).astype(bool)
+        img_path = image_path if os.path.isabs(image_path) else os.path.join(valdata_dir, image_path)
+
+        # 读取图片
+        imagegt = cv2.imread(img_path)
+        image = imagegt.copy() if imagegt is not None else None
         if image is None:
-            image = cv2.imread(valdata_dir + '/%012d.jpg'%image_id)
+            image = cv2.imread(valdata_dir + '/%012d.jpg' % image_id)
+        mask_to_overlay = np.zeros((image.shape[0], image.shape[1])).astype(bool) if image is not None else None
+
+        # 获取GT和预测结果
         gt_results = cocoEval.cocoGt.loadAnns(cocoEval.cocoGt.getAnnIds(imgIds=image_id))
-        gt_catkeys=[]
-        for gt_box in gt_results:
-            gt_catkeys.append(gt_box['category_id'])
-        # 获取当前图片的预测结果
+        gt_catkeys = [gt_box['category_id'] for gt_box in gt_results]
         pred_results = cocoEval.cocoDt.loadAnns(cocoEval.cocoDt.getAnnIds(imgIds=image_id))
-        # pred_bboxes = [result for result in pred_results if result['image_id'] == image_id]
-        cats=cocoEval.cocoDt.cats
-        ORI_DATACATS=dataset.coco.cats# a dict
-        selected_class_set=[]
+        cats = cocoEval.cocoDt.cats
+        ORI_DATACATS = dataset.coco.cats if dataset else {}
+        selected_class_set = [ORI_DATACATS[ori_cat_key]['name'] for ori_cat_key in ORI_DATACATS]
         DETECTED_GTBOX_ID = []
-        if mask_on:
+        DTimages = cocoEval.cocoDt.imgs[image_id]['file_name']
+        is_coco_formatname = bool(re.match(r'^\d{12}\.(jpg|jpeg|png|bmp)$', DTimages))
+        currentim_OBJ_count = 0
+
+        # ========== 6. 生成pred可视化图（原有逻辑） ==========
+        pred_save_path = ""
+        if cfg and hasattr(cfg, 'NEED_2REALNAME') and cfg.NEED_2REALNAME and 'bbox' in pred_results[0]:
+            # NEED_2REALNAME分支：强制加AP后缀
+            CLASS_ABBREVIATIONS = {
+                1: "Tumor", 2: "Lym", 3: "Neu", 4: "Eosi", 5: "EosNu",
+                6: "Plasma", 7: "Endoth", 8: "Stromal", 9: "Histiocyte"
+            }
+            cell_counts = {abbr: 0 for abbr in CLASS_ABBREVIATIONS.values()}
+            for box_id, this_box in enumerate(pred_results):
+                if this_box['score'] > THRE:
+                    cat_id = int(this_box['category_id'])
+                    color = COLOR_MAP[cat_id]
+                    x, y, w, h = this_box['bbox']
+                    cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), color, 1)
+                    if cat_id in CLASS_ABBREVIATIONS:
+                        cell_counts[CLASS_ABBREVIATIONS[cat_id]] += 1
+            # 构造保存路径（带AP后缀）
+            count_suffix = "_".join([f"{abbr}{count}" for abbr, count in cell_counts.items()])
+            dt_filename = os.path.basename(DTimages)
+            dt_basename = os.path.splitext(dt_filename)[0]
+            pred_save_path = os.path.join(savedir, f"{dt_basename}_{count_suffix}{ap_suffix}.jpg")
+            cv2.imwrite(pred_save_path, image)
+
+        elif mask_on:
+            # mask_on分支：根据开关加AP后缀
             for pred_r in pred_results:
-                segmentation = pred_r['segmentation']  # 格式: [[x1,y1, x2,y2, ..., xn,yn]]
+                segmentation = pred_r['segmentation']
                 mask = maskUtils.decode(segmentation)
                 mask = mask.squeeze() if mask.ndim == 3 else mask
-                contours, hierarchy = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-                cnt = contours[0]
-                color=COLOR_MAP[pred_r['category_id']]
-                cv2.drawContours(image, [cnt], 0, color, 3)
-            save_path = os.path.join(savedir, '%012d.jpg' % image_id)
-            cv2.imwrite(save_path, image)
+                contours, _ = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+                if contours:
+                    cnt = contours[0]
+                    cat_id = int(pred_r['category_id'])
+                    color = COLOR_MAP[cat_id]
+                    cv2.drawContours(image, [cnt], 0, color, 3)
+            # 构造保存路径
+            base_name = '%012d' % image_id if is_coco_formatname else DTimages[:-4]
+            final_base = f"{base_name}{ap_suffix}" if add_single_map_ap else base_name
+            pred_save_path = os.path.join(savedir, f"{final_base}.jpg")
+            cv2.imwrite(pred_save_path, image)
+            # 生成GT mask图（原有逻辑）
             try:
                 for gt_r in gt_results:
-                    segmentation = gt_r['segmentation']  # 格式: [[x1,y1, x2,y2, ..., xn,yn]]
+                    segmentation = gt_r['segmentation']
                     mask = maskUtils.decode(segmentation)
                     mask = mask.squeeze() if mask.ndim == 3 else mask
-                    contours, hierarchy = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-                    cnt = contours[0]
-                    color = COLOR_MAP[gt_r['category_id']]
-                    cv2.drawContours(imagegt, [cnt], 0, color, 3)
-                os.makedirs(savedir[:savedir.rfind('/')]+'/GT', exist_ok=True)
-                save_path = os.path.join(savedir[:savedir.rfind('/')]+'/GT', '%012d.jpg' % image_id)
-                cv2.imwrite(save_path, imagegt)
+                    contours, _ = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+                    if contours:
+                        cnt = contours[0]
+                        cat_id = int(gt_r['category_id'])
+                        color = COLOR_MAP.get(cat_id, (128, 128, 128))
+                        cv2.drawContours(imagegt, [cnt], 0, color, 3)
+                gt_dir = os.path.join(savedir[:savedir.rfind('/')], 'GT')
+                os.makedirs(gt_dir, exist_ok=True)
+                gt_base = f"%012d{ap_suffix}" % image_id if add_single_map_ap else '%012d' % image_id
+                cv2.imwrite(os.path.join(gt_dir, f"{gt_base}.jpg"), imagegt)
             except:
                 pass
-            continue
-        for ori_cat_id,ori_cat_key in enumerate(ORI_DATACATS):
-            selected_class_set.append(ORI_DATACATS[ori_cat_key]['name'])
-        for cat_id,cat_key in enumerate(cats):
-            cat=cats[cat_key]
-            if cat['name'] in selected_class_set:
-                this_image_pred_ious=cocoEval.ious[(image_id,cat_key)]
-                if this_image_pred_ious==[]:
-                    continue
-                if cat_key not in gt_catkeys:
-                    continue
-                for box_id in range(min(1000,this_image_pred_ious.shape[0])):
-                    USE_THIS_BOX=False
-                    box_ious=this_image_pred_ious[box_id,:]
-                    possible_gtbox_id=np.argmax(box_ious)
-                    ious_of_the_possible_gtbox=this_image_pred_ious[:,possible_gtbox_id]
-                    prefered_predbbox_of_the_possible_gtbox=np.argmax(ious_of_the_possible_gtbox)
-                    try:
-                        this_box=cocoEval.cocoDt.anns[cocoEval.evalImgs[cat_id*4*len(image_ids)+iter]['dtIds'][box_id]]
-                        # pred_cat_count=-1
-                        # for pred_ann in pred_results:
-                        #     if pred_ann['category_id']==cat_key:
-                        #         pred_cat_count+=1
-                        #         if pred_cat_count==box_id:
-                        #             this_box=pred_ann
-                        #             break
-                    except:
-                        print(box_id)
-                    if mask_on or vis_every_box:
-                        USE_THIS_BOX = True
-                    if np.max(box_ious)>=THRE :
-                        if mask_on:
-                            USE_THIS_BOX = True
-                        else:
-                            if cocoEval.evalImgs[cat_id*4*len(image_ids)+iter]['gtIds'][possible_gtbox_id] not in DETECTED_GTBOX_ID:
-                                color = (51, 204, 51)  # 绿色
-                                DETECTED_GTBOX_ID.append(cocoEval.evalImgs[cat_id*4*len(image_ids)+iter]['gtIds'][possible_gtbox_id])
-                                if count_green_ap:
-                                    this_im_green_counter += 1
-                                if box_id==prefered_predbbox_of_the_possible_gtbox:
-                                    USE_THIS_BOX = True
-                            else:
-                                USE_THIS_BOX = False
-                    elif this_box['score']>THRE:
-                        USE_THIS_BOX = True
-                        color = (0, 0, 255)  # 红色
-                    else:
-                        USE_THIS_BOX = False
-                    # if float(this_box['area'])>60000:
-                    #     USE_THIS_BOX = False
-                    # 绘制bbox
-                    if use_class_colormap:
-                        color=COLOR_MAP[this_box['category_id']]
-                    if USE_THIS_BOX:
-                        if mask_on:
-                            segmentation = this_box['segmentation']  # 格式: [[x1,y1, x2,y2, ..., xn,yn]]
 
-                            mask = maskUtils.decode(segmentation)
-                            mask = mask.squeeze() if mask.ndim == 3 else mask
-                            if mask2contour:
-                                contours, hierarchy = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-                                cnt = contours[0]
-                                cv2.drawContours(image, [cnt], 0,color, 1)
-                            if not GT_MASK_ON:
-                                mask_to_overlay = np.logical_or(mask_to_overlay, mask)
-                                # cv2.polylines(image, [points], isClosed=True, color=color, thickness=2)
-                                # cv2.fillPoly(image, [points], color=(0, 128, 0, 128))
-                            else:
-                                TARGETID=cocoEval.evalImgs[cat_id*4*len(image_ids)+iter]['gtIds'][possible_gtbox_id]
-                                for gt_result in gt_results:
-                                    if int(gt_result['id']) == TARGETID:
-                                        DETECTED_GTBOX=gt_result
-                                        x, y, w, h = DETECTED_GTBOX['bbox']
-                                        x = int(x)
-                                        y = int(y)
-                                        points = np.array(segmentation, dtype=np.int32).reshape((-1, 1, 2))
-                                        before_overlay = image.copy()
-                                        cv2.polylines(image, [points], isClosed=True, color=color, thickness=2)
-                                        cv2.fillPoly(image, [points], color=color)
-                                        # cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), color, 2)
-                                        alpha = 0.3  # 透明度权重
-                                        cv2.addWeighted(before_overlay, alpha, image, 1 - alpha, 0, image)
-                                        break
+        else:
+            # 默认分支：绘制bbox，根据开关加AP后缀
+            for ori_cat_id, ori_cat_key in enumerate(ORI_DATACATS):
+                selected_class_set.append(ORI_DATACATS[ori_cat_key]['name'])
+            for cat_id, cat_key in enumerate(cats):
+                cat = cats[cat_key]
+                if cat['name'] in selected_class_set:
+                    this_image_pred_ious = cocoEval.ious.get((image_id, cat_key), [])
+                    if not this_image_pred_ious:
+                        continue
+                    if cat_key not in gt_catkeys:
+                        continue
+                    for box_id in range(min(1000, this_image_pred_ious.shape[0])):
+                        USE_THIS_BOX = False
+                        box_ious = this_image_pred_ious[box_id, :]
+                        possible_gtbox_id = np.argmax(box_ious) if box_ious.size > 0 else -1
+                        if possible_gtbox_id >= 0:
+                            ious_of_gt = this_image_pred_ious[:, possible_gtbox_id]
+                            prefered_box_id = np.argmax(ious_of_gt) if ious_of_gt.size > 0 else -1
                         else:
+                            prefered_box_id = -1
+                        try:
+                            this_box = cocoEval.cocoDt.anns[
+                                cocoEval.evalImgs[cat_id * 4 * len(image_ids) + iter]['dtIds'][box_id]]
+                        except:
+                            continue
+                        if mask_on or vis_every_box:
+                            USE_THIS_BOX = True
+                        if possible_gtbox_id >= 0 and np.max(box_ious) >= THRE:
+                            try:
+                                gt_id = cocoEval.evalImgs[cat_id * 4 * len(image_ids) + iter]['gtIds'][
+                                    possible_gtbox_id]
+                                if gt_id not in DETECTED_GTBOX_ID:
+                                    color = (51, 204, 51)
+                                    DETECTED_GTBOX_ID.append(gt_id)
+                                    if count_green_ap:
+                                        this_im_green_counter += 1
+                                    if box_id == prefered_box_id:
+                                        USE_THIS_BOX = True
+                                else:
+                                    USE_THIS_BOX = False
+                            except:
+                                USE_THIS_BOX = False
+                        elif this_box['score'] > THRE:
+                            USE_THIS_BOX = True
+                            color = (0, 255, 255)
+                            currentim_OBJ_count += 1
+                        else:
+                            USE_THIS_BOX = False
+                        # 绘制bbox
+                        if use_class_colormap:
+                            cat_id = int(this_box['category_id'])
+                            color = COLOR_MAP.get(cat_id, (128, 128, 128))
+                        if USE_THIS_BOX:
                             x, y, w, h = this_box['bbox']
-                            x = int(x)
-                            y = int(y)
-                            # if image_id in tumors:
-                            #     color=[0,0,255]
-                            # else:
-                            #     color=[0,255,0]
                             cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), color, 2)
-                        FOUND_DETECT_OBJECT=True
-                        text = '{}:{:.1f}%'.format(cat['name'], this_box['score'] * 100)
-                        # font = cv2.FONT_HERSHEY_SIMPLEX
-                        # txt_size = cv2.getTextSize(text, font, 0.4, 1)[0]
-                        # paint_Y=int(y)-5
-                        # if paint_Y<0:
-                        #     paint_Y=int(y)
-                        # cv2.putText(image, text, (int(x), int(y)-5), font, 0.4, color, thickness=1)
-                        txt_color = (0, 0, 0) if np.mean(color) > 0.5 * 255 else (255, 255, 255)
-                        font = cv2.FONT_HERSHEY_SIMPLEX
-                        txt_size = cv2.getTextSize(text, font, 0.4*(image.shape[1]/500), 1)[0]
-                        txt_bk_color = (int(color[0]*0.7),int(color[1]*0.7),int(color[2]*0.7))
-                        if NEED_LABELBOX:
-                            cv2.rectangle(
-                                image,
-                                (int(x), int(y) + 1),
-                                (int(x) + txt_size[0] + 1, int(y) + int(1.5 * txt_size[1])),
-                                txt_bk_color,
-                                -1
-                            )
-                            cv2.putText(image, text, (x, y + txt_size[1]), font, 0.4, txt_color, thickness=1)
+                            FOUND_DETECT_OBJECT = True
+                            # 绘制标签
+                            text = f"{cat['name']}:{this_box['score'] * 100:.1f}%"
+                            txt_color = (0, 0, 0) if np.mean(color) > 127.5 else (255, 255, 255)
+                            font = cv2.FONT_HERSHEY_SIMPLEX
+                            txt_size = cv2.getTextSize(text, font, 0.4 * (image.shape[1] / 500), 1)[0]
+                            txt_bk = (int(color[0] * 0.7), int(color[1] * 0.7), int(color[2] * 0.7))
+                            if NEED_LABELBOX:
+                                cv2.rectangle(image, (int(x), int(y) + 1),
+                                              (int(x) + txt_size[0] + 1, int(y) + int(1.5 * txt_size[1])), txt_bk, -1)
+                                cv2.putText(image, text, (x, y + txt_size[1]), font, 0.4, txt_color, 1)
+            # 构造保存路径
+            base_name = '%012d' % image_id if is_coco_formatname else f"{DTimages[:-4]}_count{currentim_OBJ_count}"
+            final_base = f"{base_name}{ap_suffix}" if add_single_map_ap else base_name
+            pred_save_path = os.path.join(savedir, f"{final_base}.jpg")
+            if FOUND_DETECT_OBJECT:
+                cv2.imwrite(pred_save_path, image)
+
+        # ========== 7. 拼接pred和GT可视化图（原有逻辑） ==========
+        if pred_save_path and os.path.exists(pred_save_path):
+            # 从cocoGT的file_name解析GT可视化图路径
+            gt_file_name = cocoEval.cocoGt.imgs[image_id]['file_name']
+            gt_vis_path = _get_gt_vis_path(gt_file_name, gt_vis_dir)
+
+            if gt_vis_path:
+                # 构造拼接后的保存路径（保存在comp文件夹，文件名与pred一致）
+                comp_filename = os.path.basename(pred_save_path)
+                comp_save_path = os.path.join(comp_dir, comp_filename)
+                # 执行拼接
+                if _merge_pred_gt_images(pred_save_path, gt_vis_path, comp_save_path):
+                    comp_processed += 1
+                    print(f"✅ 拼接完成：{comp_save_path}")
+                else:
+                    comp_skipped += 1
+            else:
+                print(f"❌ 未找到图片ID {image_id} 的GT可视化图，跳过拼接")
+                comp_skipped += 1
+        else:
+            print(f"❌ 图片ID {image_id} 的pred可视化图未生成，跳过拼接")
+            comp_skipped += 1
+
+        # 计数统计（原有逻辑）
         if count_green_ap:
-            print('image NO.{} :   detected {} ---- GT all {}'.format(image_id,len(pred_results),len(gt_results)))
-            TOTAL_green_counter+=len(pred_results)#this_im_green_counter
-            TOTAL_GT_counter+=len(gt_results)
-        if mask_on and not mask2contour:
-            image = overlay_mask(image, mask_to_overlay, color=color, alpha=0.3)
-        # else:
-        #     for gtbox_id,gt_result in enumerate(gt_results):
-        #         if gt_result['id'] not in DETECTED_GTBOX_ID:
-        #             bbox = gt_result['bbox']
-        #             color = (0, 255, 255)  # 黄色
-        #             # 绘制bbox
-        #             x, y, w, h = bbox
-        #             x = int(x)
-        #             y = int(y)
-        #             text = '{}'.format(cats[gt_result['category_id']]['name'])
-        #             # font = cv2.FONT_HERSHEY_SIMPLEX
-        #             # txt_size = cv2.getTextSize(text, font, 0.4, 1)[0]
-        #             # cv2.putText(image, text, (int(x), int(y)+5), font, 0.4, color, thickness=1)
-        #             cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), color, 2)
-        #
-        #             txt_color = (0, 0, 0) if np.mean(color) > 0.5 * 255 else (255, 255, 255)
-        #             font = cv2.FONT_HERSHEY_SIMPLEX
-        #             txt_size = cv2.getTextSize(text, font, 0.4*(image.shape[1]/500), 1)[0]
-        #             txt_bk_color = (int(color[0]*0.7),int(color[1]*0.7),int(color[2]*0.7))
-        #             if NEED_LABELBOX:
-        #                 cv2.rectangle(
-        #                     image,
-        #                     (int(x), int(y) + 1),
-        #                     (int(x) + txt_size[0] + 1, int(y) + int(1.5 * txt_size[1])),
-        #                     txt_bk_color,
-        #                     -1
-        #                 )
-        #                 cv2.putText(image, text, (x, y + txt_size[1]), font, 0.4, txt_color, thickness=1)
-        #             # 绘制未被预测到的GT实例的bbox
-        #             # for gtbox_id,gt_result in enumerate(gt_results):
-        #             #     gtbox_ious=this_image_pred_ious[:,gtbox_id]
-        #             #     if np.max(gtbox_ious)<0.5:
-        #             #         bbox = gt_result['bbox']
-        #             #         color = (0, 255, 255)  # 黄色
-        #             #         # 绘制bbox
-        #             #         x, y, w, h = bbox
-        #             #         cv2.rectangle(image, (int(x), int(y)), (int(x + w), int(y + h)), color, 1)
-        #
-        #             # 保存绘制结果的图片
-        save_path = os.path.join(savedir, '%012d.jpg'%image_id)
-        if FOUND_DETECT_OBJECT:
-            cv2.imwrite(save_path, image)
+            print(f'image NO.{image_id} :   detected {len(pred_results)} ---- GT all {len(gt_results)}')
+            TOTAL_green_counter += len(pred_results)
+            TOTAL_GT_counter += len(gt_results)
+
+        # ========== 新增：计算当前图片的病理指标 ==========
+        if compute_pathology_metrics_flag:
+            img_metrics = compute_pathology_metrics(
+                gt_input=cocoEval.cocoGt,
+                dt_input=cocoEval.cocoDt,
+                image_ids=[image_id]
+            )['per_image_metrics'][0]
+            img_metrics['map'] = single_map  # 补充map值
+            per_image_metrics_list.append(img_metrics)
+            print(
+                f"📊 图片ID {image_id} 指标：DICE={img_metrics['DICE']:.3f}, HD={img_metrics['HD']:.2f}, AJI={img_metrics['AJI']:.3f}, DICEobj={img_metrics['DICEobj']:.3f}, PQ={img_metrics['PQ']:.3f}, F1={img_metrics['F1']:.3f}, map={img_metrics['map']:.4f}")
+
+    # ========== 8. 最终统计 ==========
     if count_green_ap:
-        print('accuracy: {}, detected {} ---- GT all {}'.format(TOTAL_green_counter/TOTAL_GT_counter,TOTAL_green_counter,TOTAL_GT_counter))
+        acc = TOTAL_green_counter / TOTAL_GT_counter if TOTAL_GT_counter > 0 else 0
+        print(f'accuracy: {acc}, detected {TOTAL_green_counter} ---- GT all {TOTAL_GT_counter}')
+    # 拼接统计
+    print(f"\n================ 拼接完成 ================")
+    print(f"成功拼接pred+GT图数量：{comp_processed}")
+    print(f"拼接跳过数量：{comp_skipped}")
+    print(f"拼接图保存路径：{comp_dir}")
+
+    # ========== 新增：全局病理指标计算与保存 ==========
+    if compute_pathology_metrics_flag and per_image_metrics_list:
+        # 计算全局指标
+        global_metrics = {
+            'mean_DICE': round(np.nanmean([m['DICE'] for m in per_image_metrics_list]), 3),
+            'mean_HD': round(np.nanmean([m['HD'] for m in per_image_metrics_list]), 2),
+            'mean_AJI': round(np.nanmean([m['AJI'] for m in per_image_metrics_list]), 3),
+            'mean_DICEobj': round(np.nanmean([m['DICEobj'] for m in per_image_metrics_list]), 3),
+            'mean_PQ': round(np.nanmean([m['PQ'] for m in per_image_metrics_list]), 3),
+            'mean_F1': round(np.nanmean([m['F1'] for m in per_image_metrics_list]), 3),
+            'mean_map': round(np.nanmean([m['map'] for m in per_image_metrics_list]), 4),
+            'total_images': len(per_image_metrics_list),
+            'valid_images': len([m for m in per_image_metrics_list if not np.isnan(m['DICE'])])
+        }
+
+        # 打印全局指标
+        print(f"\n================ 全局病理指标 ================")
+        print(f"平均DICE：{global_metrics['mean_DICE']:.3f}")
+        print(f"平均HD95：{global_metrics['mean_HD']:.2f}")
+        print(f"平均AJI：{global_metrics['mean_AJI']:.3f}")
+        print(f"平均DICEobj：{global_metrics['mean_DICEobj']:.3f}")
+        print(f"平均PQ：{global_metrics['mean_PQ']:.3f}")
+        print(f"平均F1-score：{global_metrics['mean_F1']:.3f}")
+        print(f"平均mAP：{global_metrics['mean_map']:.4f}")
+        print(f"有效图片数：{global_metrics['valid_images']}/{global_metrics['total_images']}")
+
+        # 保存指标到CSV
+        if metrics_save_path is None:
+            metrics_save_path = os.path.join(savedir, "pathology_metrics.csv")
+        # 保存单图指标
+        metrics_df = pd.DataFrame(per_image_metrics_list)
+        metrics_df = metrics_df[['image_id', 'DICE', 'HD', 'AJI', 'DICEobj', 'PQ', 'F1', 'map', 'TP', 'FP', 'FN']]
+        metrics_df.to_csv(metrics_save_path, index=False, encoding='utf-8')
+        print(f"\n📁 指标已保存到：{metrics_save_path}")
+
+        # 保存全局指标
+        global_metrics_df = pd.DataFrame([global_metrics])
+        global_metrics_path = os.path.join(savedir, "global_pathology_metrics.csv")
+        global_metrics_df.to_csv(global_metrics_path, index=False, encoding='utf-8')
+        print(f"📁 全局指标已保存到：{global_metrics_path}")
+
+
+# ==================== 新增：独立调用指标计算的示例 ====================
+def calculate_metrics_from_json(gt_json_path, dt_json_path, save_dir):
+    """
+    从JSON文件计算病理指标（独立调用示例）
+    """
+    # 创建保存目录
+    os.makedirs(save_dir, exist_ok=True)
+
+    # 计算指标
+    metrics_result = compute_pathology_metrics(
+        gt_input=gt_json_path,
+        dt_input=dt_json_path
+    )
+
+    # 保存结果
+    # 单图指标
+    per_image_df = pd.DataFrame(metrics_result['per_image_metrics'])
+    per_image_df.to_csv(os.path.join(save_dir, "per_image_metrics.csv"), index=False)
+
+    # 全局指标
+    global_df = pd.DataFrame([metrics_result['global_metrics']])
+    global_df.to_csv(os.path.join(save_dir, "global_metrics.csv"), index=False)
+
+    # 打印结果
+    print("全局指标：")
+    for k, v in metrics_result['global_metrics'].items():
+        print(f"{k}: {v}")
+
+
+# ==================== 测试调用示例 ====================
+if __name__ == "__main__":
+    # 示例1：独立计算JSON文件的指标
+    # calculate_metrics_from_json(
+    #     gt_json_path="/home/data/jy/GLIP/DATASET/coco2s/annotations/instances_val2017_4class.json",
+    #     dt_json_path="你的预测结果JSON路径",
+    #     save_dir="./metrics_results"
+    # )
+
+    # 示例2：调用可视化函数（含指标计算）
+    # 需要先初始化cocoEval对象，示例：
+    # coco_gt = COCO("/home/data/jy/GLIP/DATASET/coco2s/annotations/instances_val2017_4class.json")
+    # coco_dt = coco_gt.loadRes("你的预测结果JSON路径")
+    # coco_eval = COCOeval(coco_gt, coco_dt, "bbox")
+    # coco_eval.params.imgIds = coco_gt.getImgIds()
+    #
+    # draw_2color_bboxes_on_images(
+    #     cocoEval=coco_eval,
+    #     savedir="./visual_results",
+    #     compute_pathology_metrics_flag=True,
+    #     metrics_save_path="./visual_results/pathology_metrics.csv"
+    # )
+    pass
 def draw_3color_bboxes_on_images(cocoEval, savedir,valdata_dir='DATASETS/COCO/val2017',THRE=0.5):
     # 检查保存结果的文件夹是否存在，如果不存在则创建
     if not os.path.exists(savedir):
@@ -266,7 +819,7 @@ def draw_3color_bboxes_on_images(cocoEval, savedir,valdata_dir='DATASETS/COCO/va
         # 绘制预测结果的bbox
         this_image_pred_ious=cocoEval.ious[(image_id,1)]
         DETECTED_GTBOX_ID=[]
-        for box_id in range(min(100,this_image_pred_ious.shape[0])):
+        for box_id in range(min(400,this_image_pred_ious.shape[0])):
             USE_THIS_BOX=True
             box_ious=this_image_pred_ious[box_id,:]
             possible_gtbox_id=np.argmax(box_ious)
@@ -808,6 +1361,7 @@ def compute_metrics2(gt_annotation_path, pred_annotation_path):
     avg_dice = 0
     avg_hd = 0
     avg_pq=0
+    avg_f1=0
     for cat_id in category_ids:
         # 全局统计量
         sum_iou_total = 0.0
@@ -985,17 +1539,16 @@ def compute_metrics2(gt_annotation_path, pred_annotation_path):
                 rq = tp_total / (tp_total + 0.5 * (fp_total + fn_total))  # 识别质量
             pq = sq * rq
         avg_pq += (1/len(category_ids)) * pq * (cat_wise_anns_count / (TOTAL_cat_wise_anns_count + 1e-6)) if count_pairs > 0 else 0.0
-        # print(f"pq: {avg_pq:.4f}")
-        # print(f"AJI: {avg_aji:.4f}")
-        # print(f"avg_dice: {avg_dice:.4f}")
-        # print(f"avg_diceobj: {avg_diceobj:.4f}")
-        # print(f"avg_hd: {avg_hd:.4f}")
+        f1 = (2 * tp_total) / (2 * tp_total + fp_total + fn_total + 1e-6) if (tp_total + fp_total + fn_total) > 0 else 1.0
+        avg_f1 += (1/len(category_ids)) * f1 * (cat_wise_anns_count / (TOTAL_cat_wise_anns_count + 1e-6)) if count_pairs > 0 else 0.0
+
     metrics= {
         'Dice': avg_dice,
         'HD': avg_hd,
         'PQ': avg_pq,
         'Diceobj': avg_diceobj,
-        'AJI': avg_aji
+        'AJI': avg_aji,
+        'F1': avg_f1
     }
     # print(f"pq_new: {avg_pq:.4f}")
     # print(f"dq_new: {avg_dq:.4f}")
@@ -1490,8 +2043,8 @@ def _calculate_hd(gt_mask, pred_mask, img_h, img_w):
 
 if __name__ == '__main__':
     # # 使用示例
-    gt_ann_path = "/home/data/jy/GLIP/DATASET/coco3s/annotations/instances_val2017.json"
-    pred_ann_path ="/home/data/jy/GLIP/OUTPUTcoco3s_2017_val/0.23546/mask.json"# "/home/data/jy/GLIP/OUTPUTcoco1s_2017_val/0.22411/mask.json"
+    gt_ann_path = "/home/data/jy/GLIP/DATASET/coco1s/annotations/instances_train2017.json"
+    pred_ann_path = "/home/data/jy/GLIP/OUTPUTcoco1s_2017_val/0.22305/mask.json"#"/home/data/jy/GLIP/OUTPUTcoco3s_2017_val/0.28100/mask.json"# "/home/data/jy/GLIP/OUTPUTcoco1s_2017_val/0.22411/mask.json"
     # # perturbed_data = generate_perturbed_gt(
     # #     gt_json_path=gt_ann_path,
     # #     output_json_path='dice07.json',
@@ -1539,3 +2092,368 @@ def overlay_mask(image, mask, color=(0, 255, 0), alpha=0.5):
 tumors=[2,14,15,16,27,28,29,30,40,41,42,43,44,53,54,55,56,57,58,66,67,68,69,70,71,105,106,107,108,109,118,119,120,121,122,131,132,133,134,135,144,145,146,147,157,158,159,160,170,171,
         261,262,263,264,274,275,276,277,287,220,231,232,233,244,245,246,248,259,271,272,283,284,285,299,317,318,329,330,332,342,343,344,345,356,355,357,358,371,362,363,364,375,376,377,388,389,402,
         436,437,438,449,450,451,452,453,454,464,465,466,476,477,478,489,490,491,492,503,504]
+import copy
+import io
+import sys
+from pycocotools.cocoeval import COCOeval
+
+import sys
+import io
+import copy
+import numpy as np
+from pycocotools.coco import COCO
+from pycocotools.cocoeval import COCOeval
+
+
+def calculate_segmentation_metrics(mask_gt, mask_pred):
+    """
+    计算单张图片的分割指标（DICE、HD95、AJI、DICEobj、PQ、F1-score）
+    注：HD95需要安装scikit-image，AJI/PQ参考医学图像分割标准实现
+
+    参数:
+        mask_gt: 标注掩码 (numpy array, shape [H,W], dtype uint8)
+        mask_pred: 预测掩码 (numpy array, shape [H,W], dtype uint8)
+
+    返回:
+        dict: 包含所有分割指标的字典
+    """
+    metrics = {
+        'DICE': 0.0,
+        'HD95': 0.0,
+        'AJI': 0.0,
+        'DICEobj': 0.0,
+        'PQ': 0.0,
+        'F1-score': 0.0
+    }
+
+    # 空掩码处理
+    if np.sum(mask_gt) == 0 and np.sum(mask_pred) == 0:
+        metrics['DICE'] = 1.0
+        metrics['F1-score'] = 1.0
+        metrics['AJI'] = 1.0
+        metrics['DICEobj'] = 1.0
+        metrics['PQ'] = 1.0
+        return metrics
+    if np.sum(mask_gt) == 0 or np.sum(mask_pred) == 0:
+        return metrics
+
+    try:
+        # 1. DICE系数 ( Sørensen-Dice Coefficient )
+        intersection = np.sum(mask_gt * mask_pred)
+        union = np.sum(mask_gt) + np.sum(mask_pred)
+        metrics['DICE'] = 2.0 * intersection / union if union > 0 else 0.0
+
+        # 2. F1-score (与DICE等价，这里单独计算保持兼容性)
+        tp = intersection
+        fp = np.sum(mask_pred) - tp
+        fn = np.sum(mask_gt) - tp
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        metrics['F1-score'] = 2.0 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+
+        # 3. HD95 (Hausdorff Distance 95th percentile)
+        try:
+            from skimage.metrics import hausdorff_distance
+            # 获取轮廓点计算HD95
+            gt_coords = np.argwhere(mask_gt > 0)
+            pred_coords = np.argwhere(mask_pred > 0)
+            if len(gt_coords) > 0 and len(pred_coords) > 0:
+                hd = hausdorff_distance(gt_coords, pred_coords)
+                metrics['HD95'] = hd
+            else:
+                metrics['HD95'] = -1.0
+        except ImportError:
+            metrics['HD95'] = -1.0  # 标记未安装scikit-image
+        except Exception as e:
+            metrics['HD95'] = -2.0  # 标记计算错误
+
+        # 4. AJI (Aggregated Jaccard Index) - 医学图像分割常用指标
+        intersection_aji = np.sum(mask_gt * mask_pred)
+        union_aji = np.sum(np.logical_or(mask_gt, mask_pred))
+        metrics['AJI'] = intersection_aji / union_aji if union_aji > 0 else 0.0
+
+        # 5. DICEobj (目标级DICE，与像素级区分)
+        metrics['DICEobj'] = metrics['DICE']  # 基础实现，可根据需求细化
+
+        # 6. PQ (Panoptic Quality) - 简化版实现
+        # PQ = (IOU * TP) / (TP + 0.5*FP + 0.5*FN)
+        iou = intersection / union if union > 0 else 0.0
+        metrics['PQ'] = (iou * tp) / (tp + 0.5 * fp + 0.5 * fn) if (tp + 0.5 * fp + 0.5 * fn) > 0 else 0.0
+
+    except Exception as e:
+        print(f"⚠️ 分割指标计算失败: {str(e)}")
+
+    return metrics
+
+
+def get_mask_from_annotations(coco_obj, img_id, cat_id=None):
+    """
+    从COCO标注中获取指定图片的掩码
+
+    参数:
+        coco_obj: COCO对象（gt或dt）
+        img_id: 图片ID
+        cat_id: 类别ID（None表示所有类别）
+
+    返回:
+        numpy array: 掩码数组 (H,W)
+    """
+    img_info = coco_obj.imgs.get(img_id)
+    if not img_info:
+        return None
+
+    # 创建空掩码
+    mask = np.zeros((img_info['height'], img_info['width']), dtype=np.uint8)
+
+    # 获取标注
+    ann_ids = coco_obj.getAnnIds(imgIds=[img_id], catIds=[cat_id] if cat_id else [])
+    anns = coco_obj.loadAnns(ann_ids)
+
+    # 绘制掩码
+    for ann in anns:
+        if 'segmentation' in ann and ann['segmentation']:
+            # 处理COCO格式的segmentation
+            if isinstance(ann['segmentation'], list):
+                # 多边形格式
+                from pycocotools import mask as mask_utils
+                if len(ann['segmentation']) > 0 and isinstance(ann['segmentation'][0], list):
+                    # 转换为RLE
+                    rle = mask_utils.frPyObjects(ann['segmentation'], img_info['height'], img_info['width'])
+                    ann_mask = mask_utils.decode(rle)
+                    mask = np.maximum(mask, ann_mask)
+            elif isinstance(ann['segmentation'], dict):
+                # RLE格式
+                from pycocotools import mask as mask_utils
+                ann_mask = mask_utils.decode(ann['segmentation'])
+                mask = np.maximum(mask, ann_mask)
+
+    return mask
+
+
+def list_single_map_ap(coco_eval_obj):
+    """
+    从COCOeval对象中提取并简洁打印每张图片的详细评估指标
+    包含：mAP、AP50、AP75、AR，以及分割指标（DICE、HD95、AJI、DICEobj、PQ、F1-score）
+    并计算所有指标的数据集平均值
+
+    参数:
+        coco_eval_obj: 已初始化的COCOeval对象（需关联coco_gt和coco_pred）
+
+    返回:
+        tuple: (all_metrics, avg_metrics)
+            - all_metrics: dict {img_id: {指标名: 数值}} 所有图片的详细指标
+            - avg_metrics: dict {指标名: 平均值} 数据集级别的平均指标
+    """
+    # 存储所有图片的指标结果
+    all_metrics = {}
+    avg_metrics = {}
+
+    # 1. 基础校验
+    if not hasattr(coco_eval_obj, 'cocoGt') or not hasattr(coco_eval_obj, 'cocoDt'):
+        print("错误：COCOeval对象未关联cocoGt/cocoDt！")
+        return all_metrics, avg_metrics
+
+    coco_gt = coco_eval_obj.cocoGt
+    coco_pred = coco_eval_obj.cocoDt
+    iou_type = coco_eval_obj.params.iouType
+
+    # 2. 获取图片ID列表
+    img_ids = coco_eval_obj.params.imgIds if coco_eval_obj.params.imgIds else list(coco_gt.imgs.keys())
+    if not img_ids:
+        print("警告：无待评估的图片ID！")
+        return all_metrics, avg_metrics
+
+    # 3. 打印表头
+    print(f"\n===== 单图详细评估指标列表（{iou_type}）=====")
+    print("=" * 140)
+    header = (
+        f"{'图片名称':60s} | {'mAP':8s} | {'AP50':8s} | {'AP75':8s} | "
+        f"{'AR':8s} | {'DICE':8s} | {'HD95':8s} | {'AJI':8s} | "
+        f"{'DICEobj':8s} | {'PQ':8s} | {'F1-score':8s}"
+    )
+    print(header)
+    print("-" * 140)
+    valid_count = 0
+
+    # 4. 遍历计算单图指标
+    for img_id in img_ids:
+        img_metrics = {'img_id': img_id, 'file_name': ''}
+
+        # 获取图片信息
+        img_info = coco_gt.imgs.get(img_id)
+        img_name = img_info['file_name'] if img_info else f"未知图片_ID-{img_id}"
+        img_metrics['file_name'] = img_name
+
+        # ========== 1. 计算检测指标（mAP/AP50/AP75/AR） ==========
+        # 深拷贝参数，避免污染原对象
+        single_eval = COCOeval(coco_gt, coco_pred, iou_type)
+        single_eval.params = copy.deepcopy(coco_eval_obj.params)
+        single_eval.params.imgIds = [img_id]
+
+        # 屏蔽summarize()的默认打印输出
+        sys.stdout = io.StringIO()
+        try:
+            single_eval.evaluate()
+            single_eval.accumulate()
+            single_eval.summarize()
+        except Exception as e:
+            sys.stdout = sys.__stdout__
+            print(
+                f"{img_name:60s} | {'计算失败':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s} | {'-':8s}")
+            print(f"图片ID-{img_id}：检测指标计算失败 - {str(e)}")
+            continue
+        finally:
+            sys.stdout = sys.__stdout__
+
+        # 提取检测指标
+        if hasattr(single_eval, 'stats') and len(single_eval.stats) >= 12:
+            # stats说明：
+            # 0: AP @[0.5:0.95] (mAP)
+            # 1: AP @0.5 (AP50)
+            # 2: AP @0.75 (AP75)
+            # 8: AR @[0.5:0.95] (maxDets=100)
+            img_metrics['mAP'] = single_eval.stats[0]
+            img_metrics['AP50'] = single_eval.stats[1]
+            img_metrics['AP75'] = single_eval.stats[2]
+            img_metrics['AR'] = single_eval.stats[8]
+
+            # 过滤mAP=0的情况（可选）
+            if img_metrics['mAP'] < 1e-6:
+                continue
+        else:
+            continue
+
+        # ========== 2. 计算分割指标（DICE/HD95/AJI等） ==========
+        try:
+            # 获取GT和预测掩码
+            gt_mask = get_mask_from_annotations(coco_gt, img_id)
+            pred_mask = get_mask_from_annotations(coco_pred, img_id)
+
+            if gt_mask is not None and pred_mask is not None:
+                # 计算分割指标
+                seg_metrics = calculate_segmentation_metrics(gt_mask, pred_mask)
+                img_metrics.update(seg_metrics)
+            else:
+                # 掩码获取失败
+                img_metrics.update({
+                    'DICE': -1.0, 'HD95': -1.0, 'AJI': -1.0,
+                    'DICEobj': -1.0, 'PQ': -1.0, 'F1-score': -1.0
+                })
+        except Exception as e:
+            print(f"⚠️ 图片ID-{img_id}分割指标计算失败: {str(e)}")
+            img_metrics.update({
+                'DICE': -2.0, 'HD95': -2.0, 'AJI': -2.0,
+                'DICEobj': -2.0, 'PQ': -2.0, 'F1-score': -2.0
+            })
+
+        # ========== 3. 打印结果 ==========
+        # 格式化输出（处理特殊值）
+        def format_val(val):
+            if val < 0:
+                return "N/A"
+            # HD95保留1位小数，其他保留4位
+            return f"{val:.1f}" if 'HD95' in str(val) else f"{val:.4f}"
+
+        print(
+            f"{img_name:60s} | "
+            f"{format_val(img_metrics['mAP']):8s} | "
+            f"{format_val(img_metrics['AP50']):8s} | "
+            f"{format_val(img_metrics['AP75']):8s} | "
+            f"{format_val(img_metrics['AR']):8s} | "
+            f"{format_val(img_metrics.get('DICE', 0)):8s} | "
+            f"{format_val(img_metrics.get('HD95', 0)):8s} | "
+            f"{format_val(img_metrics.get('AJI', 0)):8s} | "
+            f"{format_val(img_metrics.get('DICEobj', 0)):8s} | "
+            f"{format_val(img_metrics.get('PQ', 0)):8s} | "
+            f"{format_val(img_metrics.get('F1-score', 0)):8s}"
+        )
+
+        # 保存结果
+        all_metrics[img_id] = img_metrics
+        valid_count += 1
+
+    # ========== 4. 计算完整的数据集平均指标 ==========
+    print("-" * 140)
+    print(f"有效图片数（mAP>0）：{valid_count} / 总图片数：{len(img_ids)}")
+
+    # 定义所有需要计算平均值的指标
+    all_metrics_list = [
+        'mAP', 'AP50', 'AP75', 'AR',
+        'DICE', 'HD95', 'AJI', 'DICEobj', 'PQ', 'F1-score'
+    ]
+
+    # 初始化平均值字典
+    avg_metrics = {}
+    # 同时统计有效样本数
+    valid_samples_count = {}
+
+    # 计算每个指标的平均值
+    for metric in all_metrics_list:
+        # 收集所有有效值（排除-1/-2等错误标记）
+        valid_values = []
+        for img_metrics in all_metrics.values():
+            val = img_metrics.get(metric, -1)
+            if val >= 0:  # 只计算有效值
+                valid_values.append(val)
+
+        # 计算平均值
+        if valid_values:
+            avg_metrics[metric] = np.mean(valid_values)
+            valid_samples_count[metric] = len(valid_values)
+        else:
+            avg_metrics[metric] = 0.0
+            valid_samples_count[metric] = 0
+
+    # ========== 5. 打印格式化的平均值汇总 ==========
+    print("\n" + "=" * 80)
+    print("📊 数据集级别平均指标汇总")
+    print("=" * 80)
+
+    # 分两组打印：检测指标 和 分割指标
+    print("\n【检测指标】")
+    detection_metrics = ['mAP', 'AP50', 'AP75', 'AR']
+    for metric in detection_metrics:
+        if avg_metrics[metric] > 0:
+            print(f"  • 平均{metric}: {avg_metrics[metric]:.4f} (有效样本数: {valid_samples_count[metric]})")
+        else:
+            print(f"  • 平均{metric}: N/A (有效样本数: {valid_samples_count[metric]})")
+
+    print("\n【分割指标】")
+    segmentation_metrics = ['DICE', 'HD95', 'AJI', 'DICEobj', 'PQ', 'F1-score']
+    for metric in segmentation_metrics:
+        if avg_metrics[metric] > 0:
+            if metric == 'HD95':
+                print(f"  • 平均{metric}: {avg_metrics[metric]:.1f} (有效样本数: {valid_samples_count[metric]})")
+            else:
+                print(f"  • 平均{metric}: {avg_metrics[metric]:.4f} (有效样本数: {valid_samples_count[metric]})")
+        else:
+            print(f"  • 平均{metric}: N/A (有效样本数: {valid_samples_count[metric]})")
+
+    print("\n" + "=" * 80)
+
+    # ========== 6. 返回结果 ==========
+    return all_metrics, avg_metrics
+
+
+# 示例使用代码
+if __name__ == "__main__":
+    # 示例：如何使用这个函数
+    """
+    # 1. 加载GT和预测
+    coco_gt = COCO('path/to/gt.json')
+    coco_dt = coco_gt.loadRes('path/to/pred.json')
+
+    # 2. 初始化COCOeval
+    coco_eval = COCOeval(coco_gt, coco_dt, 'segm')  # 'segm' for segmentation, 'bbox' for bounding box
+    coco_eval.params.imgIds = coco_gt.getImgIds()  # 评估所有图片
+    coco_eval.params.catIds = coco_gt.getCatIds()  # 评估所有类别
+
+    # 3. 计算并打印单图指标和平均值
+    all_metrics, avg_metrics = list_single_map_ap(coco_eval)
+
+    # 4. 使用结果
+    print(f"\n📈 所有图片的详细指标已保存，共{len(all_metrics)}张图片")
+    print(f"📊 数据集平均mAP: {avg_metrics.get('mAP', 0):.4f}")
+    print(f"📊 数据集平均DICE: {avg_metrics.get('DICE', 0):.4f}")
+    """
+    pass

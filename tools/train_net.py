@@ -5,6 +5,8 @@ Basic training script for PyTorch
 """
 import os
 import json
+import csv
+import tempfile
 # f = open("/data2/wyj/GLIP/DATASET/coco/annotations/instances_val2017.json", 'r')
 # cocogt_dataset = json.load(f)
 # newims = []
@@ -170,6 +172,99 @@ def setup_for_distributed(is_master):
             builtin_print(*args, **kwargs)
 
     __builtin__.print = print
+
+
+def _normalize_pred_annotations(pred_data):
+    pred_anns = pred_data["annotations"] if isinstance(pred_data, dict) and "annotations" in pred_data else pred_data
+    norm = []
+    for idx, ann in enumerate(pred_anns, 1):
+        item = dict(ann)
+        item.setdefault("id", idx)
+        item.setdefault("iscrowd", 0)
+        if "area" not in item:
+            if "bbox" in item and item["bbox"] is not None and len(item["bbox"]) >= 4:
+                item["area"] = float(item["bbox"][2] * item["bbox"][3])
+            else:
+                item["area"] = 0.0
+        norm.append(item)
+    return norm
+
+
+def _resolve_gt_json_from_dataset_name(cfg, dataset_name):
+    paths_catalog = import_file("maskrcnn_benchmark.config.paths_catalog", cfg.PATHS_CATALOG, True)
+    dataset_info = paths_catalog.DatasetCatalog.DATASETS.get(dataset_name)
+    if not dataset_info:
+        return None
+    ann_file = dataset_info.get("ann_file")
+    if not ann_file:
+        return None
+    if os.path.isabs(ann_file):
+        return ann_file
+    return os.path.join(paths_catalog.DatasetCatalog.DATA_DIR, ann_file)
+
+
+def _write_gold_metrics_sidecar(pred_json_path, gt_json_path):
+    from maskrcnn_benchmark.utils.visualize import compute_metrics2
+
+    with open(pred_json_path, "r", encoding="utf-8") as f:
+        pred_data = json.load(f)
+    pred_anns = _normalize_pred_annotations(pred_data)
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
+        json.dump(pred_anns, tmp)
+        tmp_pred_path = tmp.name
+
+    try:
+        metrics = compute_metrics2(gt_json_path, tmp_pred_path)
+    finally:
+        if os.path.exists(tmp_pred_path):
+            os.remove(tmp_pred_path)
+
+    out_dir = os.path.dirname(pred_json_path)
+    json_path = os.path.join(out_dir, "gold_metrics_m2.json")
+    csv_path = os.path.join(out_dir, "gold_metrics_m2.csv")
+
+    payload = {
+        "pred_json": pred_json_path,
+        "gt_json": gt_json_path,
+        **metrics,
+    }
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+    metric_order = ["Dice", "HD", "PQ", "Diceobj", "AJI", "F1"]
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["pred_json", "gt_json"] + metric_order)
+        writer.writeheader()
+        writer.writerow({"pred_json": pred_json_path, "gt_json": gt_json_path, **{k: metrics.get(k) for k in metric_order}})
+
+
+def _auto_generate_gold_metrics_for_output(cfg):
+    dataset_names = cfg.DATASETS.TEST
+    if not dataset_names:
+        return
+    dataset_name = dataset_names[0]
+    if isinstance(dataset_name, (list, tuple)):
+        dataset_name = dataset_name[0]
+    gt_json_path = _resolve_gt_json_from_dataset_name(cfg, dataset_name)
+    if not gt_json_path or not os.path.exists(gt_json_path):
+        print("[gold-m2] skip: cannot resolve gt json for dataset {}".format(dataset_name))
+        return
+
+    found = 0
+    for root, _, files in os.walk(cfg.OUTPUT_DIR):
+        if "mask.json" not in files:
+            continue
+        pred_json_path = os.path.join(root, "mask.json")
+        try:
+            _write_gold_metrics_sidecar(pred_json_path, gt_json_path)
+            found += 1
+            print("[gold-m2] wrote sidecar for {}".format(pred_json_path))
+        except Exception as exc:
+            print("[gold-m2] failed for {}: {}".format(pred_json_path, exc))
+    if found == 0:
+        print("[gold-m2] no mask.json found under {}".format(cfg.OUTPUT_DIR))
+
 def preprocess_raw_glip_result(jsonfile='LAST_PREDICT_BBOXS.json',visual=False):#wuyongjian edited : convert bboxs.json to a pseudo label jsonfile,which will be feed into the next cycle to fine-tune a new glip
     f=open(jsonfile,'r')
     cocodt_dataset_ann=json.load(f)
@@ -332,6 +427,10 @@ def main():
                   local_rank=args.local_rank,
                   distributed=args.distributed,
                   use_tensorboard=args.use_tensorboard)
+    try:
+        _auto_generate_gold_metrics_for_output(cfg)
+    except Exception as exc:
+        print("[gold-m2] post-run sidecar generation failed: {}".format(exc))
 from pycocotools.coco import COCO
 import shutil
 import numpy as np
